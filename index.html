@@ -6,7 +6,9 @@
   <meta name="theme-color" content="#1d1843">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- не black-translucent: в iOS 26 приложение с экрана «Домой» тогда получает вьюпорт на высоту статус-бара короче,
+       и снизу остаётся полоса, куда страница не рисуется. С «black» страница начинается под статус-баром и идёт до низа. -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Gem Burst">
   <meta name="description" content="Яркая игра «три в ряд» с бесконечными уровнями, ракетами, бомбами и молниями.">
   <title>Gem Burst — три в ряд</title>
@@ -19,27 +21,17 @@
 <body>
   <!-- Фон: задник (небо, горы) → облака → передний план (арка, замок, листья) -->
   <script>
-    // iOS (иконка «на экран Домой») занижает высоту вьюпорта, и снизу остаётся «ничья» полоса,
-    // где виден только фон корневого элемента. Поэтому: 1) сцену тянем на реальную высоту экрана;
-    // 2) ту же картинку рисуем фоном <html> в тех же координатах — в полосе будет продолжение замка.
+    // Координаты фоновой картинки — для фона <html> (виден под панелями браузера) и для #scene.
     (function () {
       var root = document.documentElement;
       function fit() {
-        var vw = innerWidth, vh = innerHeight, full = vh;
-        if (matchMedia('(pointer: coarse)').matches) { // только телефоны/планшеты
-          var sh = vh >= vw ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
-          full = Math.max(vh, sh);
-        }
+        var vw = innerWidth, full = Math.max(innerHeight, document.documentElement.clientHeight);
         var w = Math.max(vw, full * 1280 / 2240), h = w * 2240 / 1280;
         var st = root.style;
-        st.setProperty('--full-h', full + 'px');
         st.setProperty('--bg-w', w + 'px');
         st.setProperty('--bg-h', h + 'px');
         st.setProperty('--bg-x', (vw - w) / 2 + 'px');
         st.setProperty('--bg-y', (full - h) / 2 + 'px');
-        var dbg = document.getElementById('dbg');  // ВРЕМЕННО: диагностика полосы
-        if (dbg) dbg.textContent = 'v9 · ' + vw + '×' + vh + ' · экран ' + screen.width + '×' + screen.height +
-          (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? ' · app' : ' · web');
       }
       fit();
       addEventListener('resize', fit);
@@ -47,7 +39,6 @@
       addEventListener('DOMContentLoaded', fit);
     })();
   </script>
-  <div id="dbg"></div>
   <div id="scene" aria-hidden="true">
     <div class="bgstack">
       <img class="bg-back" src="assets/bg/back.webp" alt="">
