@@ -1,6 +1,6 @@
 // Service worker: офлайн-кеш оболочки игры.
 // При изменении файлов увеличьте версию, чтобы клиенты получили обновление.
-const VERSION = 'gemburst-v11';
+const VERSION = 'gemburst-v12';
 const ASSETS = [
   './',
   './index.html',
