@@ -1,6 +1,6 @@
 // Service worker: офлайн-кеш оболочки игры.
 // При изменении файлов увеличьте версию, чтобы клиенты получили обновление.
-const VERSION = 'gemburst-v12';
+const VERSION = 'gemburst-v15';
 const ASSETS = [
   './',
   './index.html',
@@ -18,19 +18,16 @@ const ASSETS = [
   './assets/bg/front.webp',
   './assets/emoji/bolt.png',
   './assets/emoji/bomb.png',
-  './assets/emoji/bow.png',
   './assets/emoji/bulb.png',
   './assets/emoji/castle.png',
   './assets/emoji/chains.png',
   './assets/emoji/clover.png',
   './assets/emoji/coin.png',
-  './assets/emoji/comet.png',
   './assets/emoji/crown.png',
   './assets/emoji/fire.png',
   './assets/emoji/gem.png',
   './assets/emoji/gift.png',
   './assets/emoji/grapes.png',
-  './assets/emoji/hammer.png',
   './assets/emoji/heart.png',
   './assets/emoji/heli.png',
   './assets/emoji/key.png',
@@ -40,7 +37,6 @@ const ASSETS = [
   './assets/emoji/package.png',
   './assets/emoji/party.png',
   './assets/emoji/rocket.png',
-  './assets/emoji/shuffle.png',
   './assets/emoji/speaker.png',
   './assets/emoji/star.png',
   './assets/emoji/tangerine.png',
