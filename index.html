@@ -19,21 +19,35 @@
 <body>
   <!-- Фон: задник (небо, горы) → облака → передний план (арка, замок, листья) -->
   <script>
-    // iOS (особенно иконка «на экран Домой») занижает высоту вьюпорта, и снизу остаётся полоса.
-    // Берём реальную высоту экрана в текущей ориентации — фон гарантированно до самого низа.
+    // iOS (иконка «на экран Домой») занижает высоту вьюпорта, и снизу остаётся «ничья» полоса,
+    // где виден только фон корневого элемента. Поэтому: 1) сцену тянем на реальную высоту экрана;
+    // 2) ту же картинку рисуем фоном <html> в тех же координатах — в полосе будет продолжение замка.
     (function () {
       var root = document.documentElement;
       function fit() {
-        if (!matchMedia('(pointer: coarse)').matches) return; // только телефоны/планшеты
-        var portrait = innerHeight >= innerWidth;
-        var sh = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
-        root.style.setProperty('--full-h', Math.max(innerHeight, sh) + 'px');
+        var vw = innerWidth, vh = innerHeight, full = vh;
+        if (matchMedia('(pointer: coarse)').matches) { // только телефоны/планшеты
+          var sh = vh >= vw ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+          full = Math.max(vh, sh);
+        }
+        var w = Math.max(vw, full * 1280 / 2240), h = w * 2240 / 1280;
+        var st = root.style;
+        st.setProperty('--full-h', full + 'px');
+        st.setProperty('--bg-w', w + 'px');
+        st.setProperty('--bg-h', h + 'px');
+        st.setProperty('--bg-x', (vw - w) / 2 + 'px');
+        st.setProperty('--bg-y', (full - h) / 2 + 'px');
+        var dbg = document.getElementById('dbg');  // ВРЕМЕННО: диагностика полосы
+        if (dbg) dbg.textContent = 'v9 · ' + vw + '×' + vh + ' · экран ' + screen.width + '×' + screen.height +
+          (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? ' · app' : ' · web');
       }
       fit();
       addEventListener('resize', fit);
       addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+      addEventListener('DOMContentLoaded', fit);
     })();
   </script>
+  <div id="dbg"></div>
   <div id="scene" aria-hidden="true">
     <div class="bgstack">
       <img class="bg-back" src="assets/bg/back.webp" alt="">
