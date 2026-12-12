@@ -23,7 +23,7 @@ const ENDING = { m: 'ый', f: 'ая', n: 'ое' };
 export function worldName(w) {
   if (w === 0) return 'Королевский замок';
   const adj = ADJ[(w - 1) % ADJ.length];
-  const [noun, g] = NOUN[((w - 1) * 4 + Math.floor((w - 1) / ADJ.length)) % NOUN.length];
+  const [noun, g] = NOUN[(w - 1) % NOUN.length];
   return adj + ENDING[g] + ' ' + noun;
 }
 // Оттенок фона мира: [поворот цвета, насыщенность, яркость]
