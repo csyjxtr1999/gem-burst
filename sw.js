@@ -1,6 +1,6 @@
 // Service worker: офлайн-кеш оболочки игры.
 // При изменении файлов увеличьте версию, чтобы клиенты получили обновление.
-const VERSION = 'gemburst-v7';
+const VERSION = 'gemburst-v8';
 const ASSETS = [
   './',
   './index.html',
@@ -51,7 +51,8 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  // cache: 'reload' — мимо HTTP-кеша, иначе новая версия может записать старые файлы
 });
 
 self.addEventListener('activate', event => {
@@ -62,21 +63,33 @@ self.addEventListener('activate', event => {
   );
 });
 
-// Stale-while-revalidate: мгновенно отдаём из кеша, в фоне обновляем
+// Код и разметка (html/js/css/manifest) — сначала из сети (обновления приходят сразу), без сети — из кеша.
+// Картинки и шрифты — сразу из кеша, в фоне обновляем.
+const SHELL = /\.(js|css|webmanifest|html)$|\/$/;
+
 self.addEventListener('fetch', event => {
   const req = event.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  const shell = req.mode === 'navigate' || SHELL.test(url.pathname);
   event.respondWith(
     caches.open(VERSION).then(async cache => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
+      const network = fetch(req, { cache: 'no-cache' })
         .then(res => { if (res && res.ok) cache.put(req, res.clone()); return res; })
         .catch(() => null);
+      if (shell) {
+        // ждём сеть не дольше 3 с, потом отдаём кеш
+        const timeout = new Promise(r => setTimeout(() => r(null), 3000));
+        const res = await Promise.race([network, timeout]);
+        if (res && res.ok) return res;
+        const cached = await cache.match(req, { ignoreSearch: true }) ||
+          (req.mode === 'navigate' ? await cache.match('./index.html') : null);
+        if (cached) { event.waitUntil(network); return cached; }
+        return (await network) || new Response('', { status: 504 });
+      }
+      const cached = await cache.match(req, { ignoreSearch: true });
       if (cached) { event.waitUntil(network); return cached; }
-      const res = await network;
-      if (res) return res;
-      if (req.mode === 'navigate') return cache.match('./index.html');
-      return new Response('', { status: 504 });
+      return (await network) || new Response('', { status: 504 });
     })
   );
 });

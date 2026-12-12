@@ -18,6 +18,22 @@
 </head>
 <body>
   <!-- Фон: задник (небо, горы) → облака → передний план (арка, замок, листья) -->
+  <script>
+    // iOS (особенно иконка «на экран Домой») занижает высоту вьюпорта, и снизу остаётся полоса.
+    // Берём реальную высоту экрана в текущей ориентации — фон гарантированно до самого низа.
+    (function () {
+      var root = document.documentElement;
+      function fit() {
+        if (!matchMedia('(pointer: coarse)').matches) return; // только телефоны/планшеты
+        var portrait = innerHeight >= innerWidth;
+        var sh = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+        root.style.setProperty('--full-h', Math.max(innerHeight, sh) + 'px');
+      }
+      fit();
+      addEventListener('resize', fit);
+      addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+    })();
+  </script>
   <div id="scene" aria-hidden="true">
     <div class="bgstack">
       <img class="bg-back" src="assets/bg/back.webp" alt="">
