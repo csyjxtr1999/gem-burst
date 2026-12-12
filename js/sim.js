@@ -1,7 +1,7 @@
 // Безграфическая копия правил игры из js/game.js + бот.
 // Если меняете правила в game.js (бонусы, гравитацию, совпадения) — синхронизируйте здесь
 // и перезапустите `node tools/calibrate.mjs`.
-import { COLS, ROWS, buildLevel, targetWinRate } from './levels.js';
+import { COLS, ROWS, buildLevel, targetWinRate, KIND_SLIME, KIND_PAINT } from './levels.js';
 
 const DIRS4 = [[0, 1], [1, 0], [0, -1], [-1, 0]];
 const inB = (r, c) => r >= 0 && c >= 0 && r < ROWS && c < COLS;
@@ -15,7 +15,7 @@ export class Sim {
     this.grid = [];
     for (let r = 0; r < ROWS; r++) {
       const row = [];
-      for (let c = 0; c < COLS; c++) row.push({ p: lv.mask[r][c], ice: lv.ice[r][c], crate: lv.crates[r][c], chain: lv.chains[r][c], t: null });
+      for (let c = 0; c < COLS; c++) row.push({ p: lv.mask[r][c], ice: lv.ice[r][c], crate: lv.crates[r][c], k: lv.kinds ? lv.kinds[r][c] : 0, chain: lv.chains[r][c], t: null });
       this.grid.push(row);
     }
     // выход для ключей — нижняя клетка каждого столбца
@@ -26,9 +26,9 @@ export class Sim {
 
   clone() {
     const s = Object.create(Sim.prototype);
-    s.lv = this.lv; s.colors = this.colors; s.exits = this.exits;
+    s.lv = this.lv; s.colors = this.colors; s.exits = this.exits; s.slimeHit = this.slimeHit; s.quiet = this.quiet;
     s.goals = this.goals.map(g => ({ ...g }));
-    s.grid = this.grid.map(row => row.map(cl => ({ p: cl.p, ice: cl.ice, crate: cl.crate, chain: cl.chain, t: cl.t ? { ...cl.t } : null })));
+    s.grid = this.grid.map(row => row.map(cl => ({ p: cl.p, ice: cl.ice, crate: cl.crate, k: cl.k, chain: cl.chain, t: cl.t ? { ...cl.t } : null })));
     return s;
   }
 
@@ -151,11 +151,40 @@ export class Sim {
     cl.ice--;
     if (!cl.ice) { const g = this.goal('ice'); if (g && g.left > 0) g.left--; }
   }
-  damageCrate(r, c) {
+  // colors — цвета совпадений рядом (null — удар бонусом: ломает любой сундук)
+  damageCrate(r, c, colors = null) {
     const cl = this.grid[r][c];
     if (!cl.crate) return;
+    if (cl.k >= KIND_PAINT && colors && !colors.has(cl.k - KIND_PAINT)) return;
     cl.crate--;
-    if (!cl.crate) { const g = this.goal('crate'); if (g && g.left > 0) g.left--; }
+    if (!cl.crate) {
+      const type = cl.k === KIND_SLIME ? 'slime' : cl.k >= KIND_PAINT ? 'paint' : 'crate';
+      if (cl.k === KIND_SLIME) this.slimeHit = true;
+      cl.k = 0;
+      const g = this.goal(type); if (g && g.left > 0) g.left--;
+    }
+  }
+  // Слизь: если два хода подряд не убрали ни одной — одна соседняя фишка превращается в слизь
+  spreadSlime() {
+    const g = this.goal('slime');
+    if (!g || g.left <= 0) return;
+    if (this.slimeHit) { this.quiet = 0; return; }
+    this.quiet = (this.quiet || 0) + 1;
+    if (this.quiet < 2) return;
+    this.quiet = 0;
+    const cand = [];
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      if (this.grid[r][c].k !== KIND_SLIME || !this.grid[r][c].crate) continue;
+      for (const [dr, dc] of DIRS4) {
+        const rr = r + dr, cc = c + dc;
+        if (!inB(rr, cc)) continue;
+        const cl = this.grid[rr][cc];
+        if (cl.p && !cl.crate && !cl.chain && cl.t && !cl.t.key && !cl.t.sp) cand.push(cl);
+      }
+    }
+    if (!cand.length) return;
+    const cl = pickR(cand);
+    cl.t = null; cl.crate = 1; cl.k = KIND_SLIME; g.left++;
   }
   damageChain(r, c) {
     const cl = this.grid[r][c];
@@ -211,7 +240,7 @@ export class Sim {
     }
   }
   propTarget(r0, c0) {
-    const iceG = this.goal('ice'), crateG = this.goal('crate'), chainG = this.goal('chain'), keyG = this.goal('key');
+    const iceG = this.goal('ice'), chainG = this.goal('chain'), keyG = this.goal('key');
     const need = new Set(this.goals.filter(g => g.type === 'collect' && g.left > 0).map(g => g.color));
     const underKey = new Set();
     if (keyG && keyG.left > 0) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS - 1; r++) {
@@ -225,7 +254,7 @@ export class Sim {
       const cl = this.grid[r][c];
       if (!cl.p || Math.abs(r - r0) + Math.abs(c - c0) <= 1) continue;
       let s = -1;
-      if (cl.crate) s = crateG && crateG.left > 0 ? 5 : 2;
+      if (cl.crate) { const cg = this.goal(cl.k === KIND_SLIME ? 'slime' : cl.k >= KIND_PAINT ? 'paint' : 'crate'); s = cg && cg.left > 0 ? (cl.k === KIND_SLIME ? 5.5 : 5) : 2; }
       else if (cl.chain) s = chainG && chainG.left > 0 ? 5 : 2;
       else if (cl.t && cl.t.key) s = -1;
       else if (cl.ice) s = iceG && iceG.left > 0 ? 4 + cl.ice : 1.5;
@@ -353,14 +382,21 @@ export class Sim {
         if (sp) cr.push({ pos: this.pickSpawnPos(gr, sp, swapIds), sp, color: first ? first.color : 0 });
       }
       const keep = new Set(cr.map(x => x.pos));
-      const crateHits = new Set(), q = [];
+      const crateHits = new Map(), q = [];
       for (const id of clear) {
         const r = Math.floor(id / COLS), c = id % COLS;
-        for (const [dr, dc] of DIRS4) { const rr = r + dr, cc = c + dc; if (inB(rr, cc) && this.grid[rr][cc].crate) crateHits.add(rr * COLS + cc); }
+        const col = this.grid[r][c].t ? this.grid[r][c].t.color : -1;
+        for (const [dr, dc] of DIRS4) {
+          const rr = r + dr, cc = c + dc;
+          if (!inB(rr, cc) || !this.grid[rr][cc].crate) continue;
+          const k = rr * COLS + cc;
+          if (!crateHits.has(k)) crateHits.set(k, new Set());
+          crateHits.get(k).add(col);
+        }
         if (keep.has(id)) { this.damageChain(r, c); this.damageIce(r, c); continue; }
         this.hit(r, c, q);
       }
-      for (const id of crateHits) this.damageCrate(Math.floor(id / COLS), id % COLS);
+      for (const [id, cols] of crateHits) this.damageCrate(Math.floor(id / COLS), id % COLS, cols);
       this.run(q);
       for (const x of cr) {
         const r = Math.floor(x.pos / COLS), c = x.pos % COLS, cl = this.grid[r][c];
@@ -414,6 +450,11 @@ export class Sim {
   }
 
   apply(m) {
+    this.slimeHit = false;
+    this.applyMove(m);
+    this.spreadSlime();
+  }
+  applyMove(m) {
     if (m.tap) {
       const t = this.grid[m.r][m.c].t;
       t.act = true;

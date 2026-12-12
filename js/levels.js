@@ -3,7 +3,7 @@ import { MOVES, SCALE, FIT, GEN } from './moves-table.js';
 
 export const COLS = 8, ROWS = 9;
 // Версия генератора. Меняется вместе с правилами: таблица ходов и кеш калибровки от другой версии не используются.
-export const GEN_VERSION = 2;
+export const GEN_VERSION = 3;
 
 function mulberry32(a) {
   return function () {
@@ -66,8 +66,11 @@ function proceduralMask(rng) {
   return cells >= 56 ? m : null;
 }
 
+const DIRS = [[0, 1], [1, 0], [0, -1], [-1, 0]];
 // Когда появляется каждое препятствие (на этом уровне — обучающий уровень только с ним)
-export const INTRO = { ice: 4, crate: 7, chain: 25, key: 45 };
+export const INTRO = { ice: 4, crate: 7, chain: 25, key: 45, slime: 115, paint: 235 };
+// Виды «ящиков» (сетка kinds): 0 — обычный, 1 — слизь (расползается), 10+цвет — цветной сундук (ломается только своим цветом)
+export const KIND_SLIME = 1, KIND_PAINT = 10;
 
 // scale — множитель размера целей, подбирается калибровкой, чтобы уровень укладывался в разумное число ходов
 export function buildLevel(n, scale = 1) {
@@ -96,14 +99,14 @@ export function buildLevel(n, scale = 1) {
   }
   if (!mask) mask = SHAPES[0].map(row => [...row].map(ch => ch !== ' '));
   const grid0 = () => Array.from({ length: ROWS }, () => Array(COLS).fill(0));
-  const ice = grid0(), crates = grid0(), chains = grid0();
+  const ice = grid0(), crates = grid0(), chains = grid0(), kinds = grid0();
   const keys = [];
   const free = (r, c) => mask[r][c] && !ice[r][c] && !crates[r][c] && !chains[r][c];
 
   // симметричная расстановка препятствий
-  const place = (layerGrid, count, minRow, layer2Chance, layer3Chance = 0) => {
+  const place = (layerGrid, count, minRow, layer2Chance, layer3Chance = 0, ok = null) => {
     const cand = [];
-    for (let r = minRow; r < ROWS; r++) for (let c = 0; c < COLS / 2; c++) if (free(r, c)) cand.push([r, c]);
+    for (let r = minRow; r < ROWS; r++) for (let c = 0; c < COLS / 2; c++) if (free(r, c) && (!ok || ok(r, c))) cand.push([r, c]);
     shuffle(cand);
     let placed = 0;
     for (const [r, c] of cand) {
@@ -112,9 +115,16 @@ export function buildLevel(n, scale = 1) {
       const layers = roll < layer3Chance ? 3 : roll < layer2Chance ? 2 : 1;
       const mc = COLS - 1 - c;
       layerGrid[r][c] = layers; placed++;
-      if (free(r, mc) && placed < count + 1) { layerGrid[r][mc] = layers; placed++; }
+      if (free(r, mc) && (!ok || ok(r, mc)) && placed < count + 1) { layerGrid[r][mc] = layers; placed++; }
     }
     return placed;
+  };
+  // то же, но новые клетки помечаются видом (слизь / цветной сундук)
+  const placeKind = (count, minRow, kindOf, ok = null) => {
+    const before = crates.map(row => row.slice());
+    const cnt = place(crates, count, minRow, 0, 0, ok);
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (crates[r][c] && !before[r][c]) kinds[r][c] = kindOf();
+    return cnt;
   };
 
   const goals = [];
@@ -127,9 +137,10 @@ export function buildLevel(n, scale = 1) {
     else {
       // у каждого мира есть «любимое» препятствие — оно встречается чаще
       const wrng = mulberry32(worldOf(n) * 104729 + 7);
-      const all = ['collect', 'ice', 'crate', 'chain', 'key'];
-      const fav = all[1 + Math.floor(wrng() * 4)];
-      const weight = { collect: 1.3, ice: 1, crate: 1, chain: 0.8, key: 0.7 };
+      const all = ['collect', 'ice', 'crate', 'chain', 'key', 'slime', 'paint'];
+      const favPool = all.slice(1).filter(t => INTRO[t] <= worldOf(n) * WORLD_SIZE + 60);
+      const fav = favPool[Math.floor(wrng() * favPool.length)];
+      const weight = { collect: 1.3, ice: 1, crate: 1, chain: 0.8, key: 0.7, slime: 0.75, paint: 0.8 };
       const types = all.filter(t => t === 'collect' || n > INTRO[t]);
       let k = 1;
       if (n >= 6 && rng() < 0.45 + 0.3 * diff) k = 2;
@@ -145,9 +156,14 @@ export function buildLevel(n, scale = 1) {
         while (i < pool.length - 1 && x >= ws[i]) x -= ws[i++];
         chosen.push(pool.splice(i, 1)[0]);
       }
+      // слизь не сочетается с ящиками и сундуками (запертую со всех сторон слизь нечем убрать) — вместо них берём другие цели
+      if (chosen.includes('slime')) {
+        chosen = chosen.filter(t => t !== 'crate' && t !== 'paint');
+        for (const t of ['ice', 'collect', 'chain', 'key']) if (chosen.length < k && types.includes(t) && !chosen.includes(t)) chosen.push(t);
+      }
     }
     // сначала препятствия, которые занимают клетки, ключи — в конце
-    const order = ['crate', 'chain', 'ice', 'collect', 'key'];
+    const order = ['crate', 'paint', 'slime', 'chain', 'ice', 'collect', 'key'];
     chosen.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     for (const t of chosen) {
       if (t === 'collect') {
@@ -161,6 +177,15 @@ export function buildLevel(n, scale = 1) {
       } else if (t === 'crate') {
         const cnt = place(crates, sc(6 + 14 * diff), 2, n > 10 ? 0.3 + diff * 0.5 : 0, n > 40 ? diff * 0.3 : 0);
         if (cnt) goals.push({ type: 'crate', count: cnt });
+      } else if (t === 'slime') {
+        // слизи немного, но она расползается, если её не трогать
+        const cnt = placeKind(sc(4 + 5 * diff, 3), 3, () => KIND_SLIME);
+        if (cnt) goals.push({ type: 'slime', count: cnt });
+      } else if (t === 'paint') {
+        // сундук ставится только там, где вокруг него четыре клетки: в углу нужный цвет рядом почти не собрать
+        const roomy = (r, c) => DIRS.every(([dr, dc]) => mask[r + dr] && mask[r + dr][c + dc]);
+        const cnt = placeKind(sc(5 + 9 * diff, 3), 2, () => KIND_PAINT + Math.floor(rng() * colors), roomy);
+        if (cnt) goals.push({ type: 'paint', count: cnt });
       } else if (t === 'chain') {
         const cnt = place(chains, sc(6 + 10 * diff), 1, 0);
         if (cnt) goals.push({ type: 'chain', count: cnt });
@@ -181,15 +206,16 @@ export function buildLevel(n, scale = 1) {
     if (!goals.length) goals.push({ type: 'collect', color: 0, count: sc(20, 5) });
   }
 
-  let collect = 0, layersIce = 0, layersCrate = 0, nChain = 0, cells = 0;
+  let collect = 0, layersIce = 0, layersCrate = 0, nChain = 0, cells = 0, nSlime = 0, nPaint = 0;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    layersIce += ice[r][c]; layersCrate += crates[r][c]; nChain += chains[r][c]; if (mask[r][c]) cells++;
+    layersIce += ice[r][c]; nChain += chains[r][c]; if (mask[r][c]) cells++;
+    if (kinds[r][c] === KIND_SLIME) nSlime++; else if (kinds[r][c] >= KIND_PAINT) nPaint++; else layersCrate += crates[r][c];
   }
   for (const g of goals) if (g.type === 'collect') collect += g.count;
-  const features = { collect, ice: layersIce, crate: layersCrate, chain: nChain, key: keys.length, six: colors === 6 ? 1 : 0, goals: goals.length, cells, diff };
+  const features = { collect, ice: layersIce, crate: layersCrate, chain: nChain, key: keys.length, slime: nSlime, paint: nPaint, six: colors === 6 ? 1 : 0, goals: goals.length, cells, diff };
   // ключи требуют планирования, поэтому такие уровни калибруются с запасом
-  const ease = introType ? 1 : keys.length ? 0.2 : 0;   // обучающие уровни — с максимальным запасом
-  return { n, colors, mask, ice, crates, chains, keys, goals, diff, ease, features, hard, royal, introType };
+  const ease = introType ? 1 : keys.length ? 0.2 : nSlime ? 0.1 : 0;   // обучающие уровни — с максимальным запасом
+  return { n, colors, mask, ice, crates, chains, kinds, keys, goals, diff, ease, features, hard, royal, introType };
 }
 
 // Бонусная игра после праздника: проиграть нельзя, каждая собранная фишка — монета
@@ -197,7 +223,7 @@ export const BONUS_MOVES = 15;
 export function buildBonus(n) {
   const grid0 = v => Array.from({ length: ROWS }, () => Array(COLS).fill(v));
   return {
-    n, bonus: true, colors: 5, mask: grid0(true), ice: grid0(0), crates: grid0(0), chains: grid0(0), keys: [],
+    n, bonus: true, colors: 5, mask: grid0(true), ice: grid0(0), crates: grid0(0), chains: grid0(0), kinds: grid0(0), keys: [],
     goals: [{ type: 'coin', count: 0 }], diff: 0, moves: BONUS_MOVES, t1: 1e9, t2: 1e9, t3: 1e9,
   };
 }
@@ -236,6 +262,8 @@ export function generateLevel(n) {
   let moves = 0, scale = 1;
   if (inTable(n)) { moves = MOVES[n]; scale = SCALE[n] || 1; }
   else if (runtime.has(n)) ({ moves, scale } = runtime.get(n));
+  // обучающий уровень не раздуваем: цели — как задумано, а ходы остаются с запасом
+  if (scale > 1 && Object.values(INTRO).includes(n)) scale = 1;
   const lv = buildLevel(n, scale);
   if (!moves) moves = fitMoves(lv);
   moves = Math.ceil(moves * HUMAN_MARGIN) + 1;

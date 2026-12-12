@@ -441,3 +441,167 @@ export function drawArrow(c, S) {
   c.beginPath(); c.moveTo(S * 0.72, 0); c.lineTo(S * 0.3, -S * 0.2); c.lineTo(S * 0.38, 0); c.lineTo(S * 0.3, S * 0.2); c.closePath();
   c.fill(); c.stroke();
 }
+
+// Слизь: зелёная клякса с глазами, слегка «дышит»
+export function drawSlime(c, x, y, S, time = 0, id = 0) {
+  const w = Math.sin(time * 2.6 + id * 1.7) * 0.03;
+  c.save();
+  c.translate(x + S / 2, y + S / 2);
+  c.scale(1 + w, 1 - w);
+  const R = S * 0.44;
+  c.beginPath();
+  for (let i = 0; i <= 10; i++) {
+    const a = i / 10 * TAU, rr = R * (i % 2 ? 0.9 : 1.03);
+    const px = Math.cos(a) * rr, py = Math.sin(a) * rr * 0.96 + S * 0.02;
+    if (!i) c.moveTo(px, py);
+    else { const am = (i - 0.5) / 10 * TAU, rm = R * 1.04; c.quadraticCurveTo(Math.cos(am) * rm, Math.sin(am) * rm * 0.96 + S * 0.02, px, py); }
+  }
+  c.closePath();
+  const g = c.createRadialGradient(-S * 0.12, -S * 0.16, S * 0.04, 0, 0, R * 1.1);
+  g.addColorStop(0, '#c9ff7a'); g.addColorStop(0.5, '#5fd63c'); g.addColorStop(1, '#1f9a36');
+  c.shadowColor = 'rgba(10,40,0,0.45)'; c.shadowBlur = S * 0.07; c.shadowOffsetY = S * 0.04;
+  c.fillStyle = g; c.fill();
+  c.shadowColor = 'transparent';
+  c.lineWidth = S * 0.045; c.strokeStyle = '#14702a'; c.stroke();
+  // блик
+  c.fillStyle = 'rgba(255,255,255,0.55)';
+  c.beginPath(); c.ellipse(-S * 0.17, -S * 0.22, S * 0.1, S * 0.055, -0.5, 0, TAU); c.fill();
+  // глаза
+  for (const ex of [-0.13, 0.13]) {
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(ex * S, S * 0.0, S * 0.095, 0, TAU); c.fill();
+    c.fillStyle = '#12351a'; c.beginPath(); c.arc(ex * S + S * 0.015, S * 0.015, S * 0.048, 0, TAU); c.fill();
+  }
+  c.strokeStyle = '#14702a'; c.lineWidth = S * 0.035; c.lineCap = 'round';
+  c.beginPath(); c.arc(0, S * 0.14, S * 0.09, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+  c.restore();
+}
+
+// Цветной сундук: ящик с меткой цвета — ломается только совпадением этого цвета (sprite = null — радужная метка для иконки)
+export function drawPaint(c, x, y, S, sprite = null) {
+  c.save();
+  c.translate(x + S / 2, y + S / 2);
+  c.shadowColor = 'rgba(25,0,60,0.45)'; c.shadowBlur = S * 0.06; c.shadowOffsetY = S * 0.04;
+  if (IMG.package) c.drawImage(IMG.package, -S * 0.48, -S * 0.48, S * 0.96, S * 0.96);
+  else { c.fillStyle = '#c98a45'; roundRectPath(c, -S * 0.42, -S * 0.42, S * 0.84, S * 0.84, S * 0.1); c.fill(); }
+  c.shadowColor = 'transparent';
+  const r = S * 0.27, cy = S * 0.04;
+  c.beginPath(); c.arc(0, cy, r, 0, TAU);
+  if (sprite) c.fillStyle = '#fff8e8';
+  else if (c.createConicGradient) {
+    const g = c.createConicGradient(0, 0, cy);
+    RAINBOW.forEach((col, i) => g.addColorStop(i / (RAINBOW.length - 1), col));
+    c.fillStyle = g;
+  } else c.fillStyle = '#ff8a1f';
+  c.fill();
+  c.lineWidth = S * 0.045; c.strokeStyle = '#7a4a12'; c.stroke();
+  if (sprite) c.drawImage(sprite, -S * 0.24, cy - S * 0.24, S * 0.48, S * 0.48);
+  else { c.lineWidth = S * 0.03; c.strokeStyle = '#fff'; c.beginPath(); c.arc(0, cy, r * 0.62, 0, TAU); c.stroke(); }
+  c.restore();
+}
+
+/* ---------- Иконки инструментов: рисованные, в одном стиле (толстый контур, блик) ---------- */
+const INK = '#2a1150';
+function toolHammer(c) {
+  c.translate(0.05, 0.07); c.scale(0.88, 0.88); c.rotate(0.62);
+  // рукоять
+  let g = c.createLinearGradient(-0.07, 0, 0.07, 0);
+  g.addColorStop(0, '#ffd58a'); g.addColorStop(0.55, '#e59a45'); g.addColorStop(1, '#b86a24');
+  roundRectPath(c, -0.065, -0.14, 0.13, 0.6, 0.055); c.fillStyle = g; c.fill(); c.stroke();
+  roundRectPath(c, -0.065, 0.3, 0.13, 0.16, 0.055); c.fillStyle = '#7a3fd0'; c.fill(); c.stroke();
+  // боёк
+  g = c.createLinearGradient(0, -0.44, 0, -0.1);
+  g.addColorStop(0, '#dfe8f5'); g.addColorStop(0.5, '#9fb0c8'); g.addColorStop(1, '#63738f');
+  roundRectPath(c, -0.33, -0.44, 0.66, 0.33, 0.08); c.fillStyle = g; c.fill(); c.stroke();
+  // золотые накладки
+  c.fillStyle = '#ffcf33';
+  for (const x of [-0.33, 0.21]) { roundRectPath(c, x, -0.44, 0.12, 0.33, 0.05); c.fill(); c.stroke(); }
+  c.fillStyle = 'rgba(255,255,255,.7)';
+  roundRectPath(c, -0.17, -0.395, 0.34, 0.055, 0.027); c.fill();
+}
+function toolArrow(c) {
+  c.rotate(-0.1);
+  // линии скорости
+  c.save(); c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 0.045;
+  for (const [x1, x2, y] of [[-0.2, 0.02, -0.33], [-0.12, 0.12, 0.36], [-0.02, 0.06, -0.2]]) { c.beginPath(); c.moveTo(x1, y); c.lineTo(x2, y); c.stroke(); }
+  c.restore();
+  // оперение
+  c.fillStyle = '#ff4f86';
+  for (const s of [-1, 1]) {
+    c.beginPath(); c.moveTo(-0.44, 0.03 * s); c.lineTo(-0.18, 0.03 * s); c.lineTo(-0.29, 0.24 * s); c.lineTo(-0.5, 0.24 * s); c.closePath(); c.fill(); c.stroke();
+  }
+  // древко
+  let g = c.createLinearGradient(0, -0.065, 0, 0.065);
+  g.addColorStop(0, '#ffe9b0'); g.addColorStop(1, '#e0913a');
+  roundRectPath(c, -0.42, -0.065, 0.62, 0.13, 0.065); c.fillStyle = g; c.fill(); c.stroke();
+  // наконечник
+  g = c.createLinearGradient(0.1, -0.24, 0.3, 0.24);
+  g.addColorStop(0, '#fff6b0'); g.addColorStop(0.5, '#ffc928'); g.addColorStop(1, '#ff8a00');
+  c.beginPath(); c.moveTo(0.49, 0); c.lineTo(0.08, -0.28); c.lineTo(0.17, 0); c.lineTo(0.08, 0.28); c.closePath();
+  c.fillStyle = g; c.fill(); c.stroke();
+  c.fillStyle = 'rgba(255,255,255,.75)';
+  c.beginPath(); c.moveTo(0.36, -0.03); c.lineTo(0.17, -0.15); c.lineTo(0.2, -0.05); c.closePath(); c.fill();
+}
+function toolComet(c) {
+  // хвост пламени — сверху вниз, значит столбец
+  const flame = (w, top, base, col) => {
+    c.beginPath();
+    c.moveTo(-w, base);
+    c.bezierCurveTo(-w * 1.2, base - 0.3, -w * 0.55, base - 0.34, -w * 0.78, top + 0.2);
+    c.bezierCurveTo(-w * 0.38, top + 0.36, -w * 0.2, top + 0.2, -w * 0.05, top);
+    c.bezierCurveTo(w * 0.12, top + 0.26, w * 0.5, top + 0.3, w * 0.8, top + 0.1);
+    c.bezierCurveTo(w * 0.6, base - 0.34, w * 1.2, base - 0.3, w, base);
+    c.closePath(); c.fillStyle = col; c.fill();
+  };
+  let g = c.createLinearGradient(0, -0.5, 0, 0.3);
+  g.addColorStop(0, '#ffe04a'); g.addColorStop(0.55, '#ff8a1a'); g.addColorStop(1, '#f0431f');
+  flame(0.3, -0.5, 0.26, g); c.stroke();
+  g = c.createLinearGradient(0, -0.3, 0, 0.3);
+  g.addColorStop(0, '#fffbd6'); g.addColorStop(1, '#ffc93a');
+  flame(0.17, -0.26, 0.26, g);
+  // ядро
+  g = c.createRadialGradient(-0.06, 0.18, 0.02, 0, 0.24, 0.23);
+  g.addColorStop(0, '#d9fbff'); g.addColorStop(0.5, '#4fc3ff'); g.addColorStop(1, '#1f6fe0');
+  c.beginPath(); c.arc(0, 0.25, 0.2, 0, TAU); c.fillStyle = g; c.fill(); c.stroke();
+  c.fillStyle = 'rgba(15,60,160,.5)';
+  for (const [x, y, r] of [[0.07, 0.31, 0.045], [-0.08, 0.33, 0.03], [0.09, 0.19, 0.026]]) { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); }
+  c.fillStyle = 'rgba(255,255,255,.8)';
+  c.beginPath(); c.ellipse(-0.08, 0.16, 0.06, 0.035, -0.6, 0, TAU); c.fill();
+}
+function toolShuffle(c) {
+  const R = 0.27, W = 0.13;
+  const arc = (a0, a1, col) => {
+    const head = () => {
+      const x = Math.cos(a1) * R, y = Math.sin(a1) * R, t = a1 + Math.PI / 2;
+      const tx = Math.cos(t), ty = Math.sin(t), nx = Math.cos(a1), ny = Math.sin(a1), h = 0.2, hw = 0.17;
+      c.beginPath(); c.moveTo(x + tx * h, y + ty * h); c.lineTo(x + nx * hw, y + ny * hw); c.lineTo(x - nx * hw, y - ny * hw); c.closePath();
+    };
+    c.save();
+    c.lineCap = 'round';
+    c.beginPath(); c.arc(0, 0, R, a0, a1); c.strokeStyle = INK; c.lineWidth = W + 0.11; c.stroke();
+    head(); c.lineWidth = 0.11; c.lineJoin = 'round'; c.stroke();
+    c.beginPath(); c.arc(0, 0, R, a0, a1); c.strokeStyle = col; c.lineWidth = W; c.stroke();
+    head(); c.fillStyle = col; c.fill();
+    c.beginPath(); c.arc(0, 0, R + W * 0.2, a0 + 0.25, a1 - 0.3); c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 0.03; c.stroke();
+    c.restore();
+  };
+  c.rotate(-0.35);
+  arc(Math.PI * 1.08, Math.PI * 1.78, '#35d6ff');
+  arc(Math.PI * 0.08, Math.PI * 0.78, '#ff5fa2');
+}
+const TOOL_DRAW = { hammer: toolHammer, row: toolArrow, col: toolComet, shuffle: toolShuffle };
+export function toolIcon(kind, size = 192) {
+  const layer = () => { const cv = document.createElement('canvas'); cv.width = cv.height = size; return cv; };
+  // сам рисунок
+  const art = layer(), a = art.getContext('2d');
+  a.translate(size / 2, size / 2); a.scale(size * 0.86, size * 0.86);
+  a.lineJoin = 'round'; a.lineCap = 'round'; a.lineWidth = 0.06; a.strokeStyle = INK;
+  TOOL_DRAW[kind](a);
+  // белая обводка-«наклейка», чтобы предмет не сливался с фиолетовой кнопкой
+  const rim = layer(), r = rim.getContext('2d'), R = size * 0.035;
+  for (let i = 0; i < 28; i++) { const an = i / 28 * TAU; r.drawImage(art, Math.cos(an) * R, Math.sin(an) * R); }
+  r.globalCompositeOperation = 'source-in'; r.fillStyle = '#fff'; r.fillRect(0, 0, size, size);
+  return canvasIcon(size, c => {
+    c.save(); c.shadowColor = 'rgba(20,0,60,.45)'; c.shadowBlur = size * 0.04; c.shadowOffsetY = size * 0.03; c.drawImage(rim, 0, 0); c.restore();
+    c.drawImage(art, 0, 0);
+  });
+}
