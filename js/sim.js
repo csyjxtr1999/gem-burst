@@ -15,23 +15,26 @@ export class Sim {
     this.grid = [];
     for (let r = 0; r < ROWS; r++) {
       const row = [];
-      for (let c = 0; c < COLS; c++) row.push({ p: lv.mask[r][c], ice: lv.ice[r][c], crate: lv.crates[r][c], t: null });
+      for (let c = 0; c < COLS; c++) row.push({ p: lv.mask[r][c], ice: lv.ice[r][c], crate: lv.crates[r][c], chain: lv.chains[r][c], t: null });
       this.grid.push(row);
     }
+    // выход для ключей — нижняя клетка каждого столбца
+    this.exits = [];
+    for (let c = 0; c < COLS; c++) { let r = ROWS - 1; while (r >= 0 && !lv.mask[r][c]) r--; this.exits.push(r); }
     this.fill();
   }
 
   clone() {
     const s = Object.create(Sim.prototype);
-    s.lv = this.lv; s.colors = this.colors;
+    s.lv = this.lv; s.colors = this.colors; s.exits = this.exits;
     s.goals = this.goals.map(g => ({ ...g }));
-    s.grid = this.grid.map(row => row.map(cl => ({ p: cl.p, ice: cl.ice, crate: cl.crate, t: cl.t ? { ...cl.t } : null })));
+    s.grid = this.grid.map(row => row.map(cl => ({ p: cl.p, ice: cl.ice, crate: cl.crate, chain: cl.chain, t: cl.t ? { ...cl.t } : null })));
     return s;
   }
 
   rc() { return Math.floor(Math.random() * this.colors); }
   tile(color, sp = null) { return { color, sp, act: false }; }
-  swappable(r, c) { if (!inB(r, c)) return false; const cl = this.grid[r][c]; return cl.p && !cl.crate && !!cl.t; }
+  swappable(r, c) { if (!inB(r, c)) return false; const cl = this.grid[r][c]; return cl.p && !cl.crate && !cl.chain && !!cl.t; }
   colorAt(r, c) {
     if (!inB(r, c)) return -1;
     const t = this.grid[r][c].t;
@@ -50,11 +53,21 @@ export class Sim {
         do { col = this.rc(); k++; } while (k < 30 && this.createsMatchAt(r, c, col));
         cl.t = this.tile(col);
       }
+      for (const [r, c] of this.lv.keys) this.grid[r][c].t = { color: -1, sp: null, act: false, key: true };
       if (!this.findGroups().length && this.moves().length) return;
     }
   }
   goalsDone() { return this.goals.every(g => g.left <= 0); }
-  progress() { let p = 0; for (const g of this.goals) p += Math.max(0, g.left); return p; }
+  // Сколько осталось до победы. Для ключей учитывается и путь до низа, иначе бот не видит пользы от их опускания.
+  progress() {
+    let p = 0;
+    for (const g of this.goals) if (g.type !== 'key') p += Math.max(0, g.left);
+    for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+      const t = this.grid[r][c].t;
+      if (t && t.key) { p += 3; for (let k = r + 1; k <= this.exits[c]; k++) if (this.grid[k][c].p) p++; }
+    }
+    return p;
+  }
 
   findGroups() {
     const parent = new Map();
@@ -114,7 +127,7 @@ export class Sim {
   }
   tById(id) { return this.grid[Math.floor(id / COLS)][id % COLS].t; }
   pickSpawnPos(g, sp, swapIds) {
-    const ok = id => { const t = this.tById(id); return t && !t.sp; };
+    const ok = id => { const t = this.tById(id); return t && !t.sp && !this.grid[Math.floor(id / COLS)][id % COLS].chain; };
     if (swapIds) for (const id of swapIds) if (g.cells.has(id) && ok(id)) return id;
     if (sp === 'bomb') {
       const cnt = new Map();
@@ -144,13 +157,21 @@ export class Sim {
     cl.crate--;
     if (!cl.crate) { const g = this.goal('crate'); if (g && g.left > 0) g.left--; }
   }
+  damageChain(r, c) {
+    const cl = this.grid[r][c];
+    if (!cl.chain) return;
+    cl.chain = 0;
+    const g = this.goal('chain'); if (g && g.left > 0) g.left--;
+  }
   hit(r, c, q) {
     if (!inB(r, c)) return;
     const cl = this.grid[r][c];
     if (!cl.p) return;
     if (cl.crate) { this.damageCrate(r, c); return; }
+    if (cl.chain) { this.damageChain(r, c); return; }   // цепь рвётся, фишка остаётся
     const t = cl.t;
     if (t) {
+      if (t.key) { this.damageIce(r, c); return; }      // ключ нельзя уничтожить
       if (t.sp) { if (!t.act) { t.act = true; q.push({ r, c, t }); } return; }
       cl.t = null; this.collect(t);
     }
@@ -190,16 +211,26 @@ export class Sim {
     }
   }
   propTarget(r0, c0) {
-    const iceG = this.goal('ice'), crateG = this.goal('crate');
+    const iceG = this.goal('ice'), crateG = this.goal('crate'), chainG = this.goal('chain'), keyG = this.goal('key');
     const need = new Set(this.goals.filter(g => g.type === 'collect' && g.left > 0).map(g => g.color));
+    const underKey = new Set();
+    if (keyG && keyG.left > 0) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS - 1; r++) {
+      const t = this.grid[r][c].t;
+      if (!t || !t.key) continue;
+      let k = r + 1; while (k < ROWS && !this.grid[k][c].p) k++;
+      if (k < ROWS) underKey.add(k * COLS + c);
+    }
     let best = [], bs = -1;
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const cl = this.grid[r][c];
       if (!cl.p || Math.abs(r - r0) + Math.abs(c - c0) <= 1) continue;
       let s = -1;
       if (cl.crate) s = crateG && crateG.left > 0 ? 5 : 2;
+      else if (cl.chain) s = chainG && chainG.left > 0 ? 5 : 2;
+      else if (cl.t && cl.t.key) s = -1;
       else if (cl.ice) s = iceG && iceG.left > 0 ? 4 + cl.ice : 1.5;
       else if (cl.t && !cl.t.act) s = (need.has(cl.t.color) && !cl.t.sp) ? 3 : (cl.t.sp ? 0.5 : 1);
+      if (s >= 0 && underKey.has(r * COLS + c)) s = Math.max(s, 4.5);
       if (s < 0) continue;
       if (s > bs) { bs = s; best = [{ r, c }]; } else if (s === bs) best.push({ r, c });
     }
@@ -215,7 +246,7 @@ export class Sim {
   }
   mostCommon() {
     const cnt = Array(6).fill(0);
-    for (const row of this.grid) for (const cl of row) if (cl.t && !cl.t.sp && !cl.t.act) cnt[cl.t.color]++;
+    for (const row of this.grid) for (const cl of row) if (cl.t && !cl.t.sp && !cl.t.act && cl.t.color >= 0) cnt[cl.t.color]++;
     let b = 0; for (let i = 1; i < 6; i++) if (cnt[i] > cnt[b]) b = i;
     return b;
   }
@@ -238,7 +269,7 @@ export class Sim {
       this.takeOff({ r: Lr, c: Lc, t: L });
       if (O.sp === 'light') { this.takeOff({ r: Or, c: Oc, t: O }); this.clearAll(q); }
       else if (O.sp) this.lightning(Lr, Lc, O.color, q, isR(O.sp) ? 'rocket' : O.sp);
-      else this.lightning(Lr, Lc, O.color, q);
+      else this.lightning(Lr, Lc, O.color >= 0 ? O.color : this.mostCommon(), q);
     } else if (sa && sb) {
       this.takeOff({ r: ra, c: ca, t: ta }); this.takeOff({ r: rb, c: cb, t: tb });
       if (isR(sa) && isR(sb)) { this.rocket(ra, ca, 'h', q); this.rocket(ra, ca, 'v', q); }
@@ -259,11 +290,23 @@ export class Sim {
     while (rr >= 0 && !this.grid[rr][c].p) rr--;
     if (rr < 0) return false;
     const a = this.grid[rr][c];
-    if (a.crate) return true;
+    if (a.crate || a.chain) return true;
     if (a.t) return false;
     return this.vBlocked(rr, c);
   }
-  gravity() {
+  // Ключ, дошедший до нижней клетки столбца, собирается
+  collectKeys() {
+    let any = false;
+    for (let c = 0; c < COLS; c++) {
+      const r = this.exits[c];
+      if (r < 0) continue;
+      const cl = this.grid[r][c];
+      if (cl.t && cl.t.key && !cl.chain) { cl.t = null; any = true; const g = this.goal('key'); if (g && g.left > 0) g.left--; }
+    }
+    return any;
+  }
+  gravity() { do { this.fall(); } while (this.collectKeys()); }
+  fall() {
     const g = this.grid;
     const open = (r, c) => g[r][c].p && !g[r][c].crate;
     let changed = true, guard = 0;
@@ -279,7 +322,7 @@ export class Sim {
           while (rr >= 0 && !g[rr][c].p) rr--;
           if (rr < 0) { cl.t = this.tile(this.rc()); v = true; continue; }
           const a = g[rr][c];
-          if (!a.crate && a.t) { cl.t = a.t; a.t = null; v = true; }
+          if (!a.crate && !a.chain && a.t) { cl.t = a.t; a.t = null; v = true; }
         }
       }
       outer:
@@ -290,7 +333,7 @@ export class Sim {
           const sc = c + dc;
           if (sc < 0 || sc >= COLS) continue;
           const src = g[r - 1][sc];
-          if (!src.p || src.crate || !src.t) continue;
+          if (!src.p || src.crate || src.chain || !src.t) continue;
           cl.t = src.t; src.t = null; changed = true;
           break outer;
         }
@@ -314,7 +357,7 @@ export class Sim {
       for (const id of clear) {
         const r = Math.floor(id / COLS), c = id % COLS;
         for (const [dr, dc] of DIRS4) { const rr = r + dr, cc = c + dc; if (inB(rr, cc) && this.grid[rr][cc].crate) crateHits.add(rr * COLS + cc); }
-        if (keep.has(id)) { this.damageIce(r, c); continue; }
+        if (keep.has(id)) { this.damageChain(r, c); this.damageIce(r, c); continue; }
         this.hit(r, c, q);
       }
       for (const id of crateHits) this.damageCrate(Math.floor(id / COLS), id % COLS);
@@ -395,7 +438,7 @@ export class Sim {
     for (let a = 0; a < 100; a++) {
       for (const [r, c] of cells) {
         const t = this.grid[r][c].t;
-        if (t.sp) continue;
+        if (t.sp || t.key) continue;
         let col, k = 0;
         do { col = this.rc(); k++; } while (k < 30 && this.createsMatchAt(r, c, col));
         t.color = col;
@@ -448,7 +491,7 @@ export function calibrateLevel(n, trials = 40, MIN = 15, MAX = 40) {
     const needed = [];
     for (let i = 0; i < trials; i++) needed.push(playToWin(lv, CAP));
     needed.sort((a, b) => a - b);
-    const p = targetWinRate(n, lv.diff);
+    const p = targetWinRate(n, lv.diff, lv.ease);
     const m = quantile(needed, p);
     const moves = Math.max(MIN, Math.min(MAX, m));
     res = { moves, scale, p, needed, win: needed.filter(x => x <= moves).length / trials, features: lv.features };

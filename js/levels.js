@@ -1,7 +1,9 @@
 // Процедурный генератор бесконечных уровней (детерминирован по номеру уровня)
-import { MOVES, SCALE, FIT } from './moves-table.js';
+import { MOVES, SCALE, FIT, GEN } from './moves-table.js';
 
 export const COLS = 8, ROWS = 9;
+// Версия генератора. Меняется вместе с правилами: таблица ходов и кеш калибровки от другой версии не используются.
+export const GEN_VERSION = 2;
 
 function mulberry32(a) {
   return function () {
@@ -12,6 +14,23 @@ function mulberry32(a) {
   };
 }
 
+/* ================= Миры: каждые 100 уровней ================= */
+export const WORLD_SIZE = 100;
+export const worldOf = n => Math.floor((n - 1) / WORLD_SIZE);
+const ADJ = ['Изумрудн', 'Лунн', 'Солнечн', 'Хрустальн', 'Радужн', 'Сказочн', 'Янтарн', 'Жемчужн', 'Звёздн', 'Туманн', 'Цветочн', 'Рубинов', 'Сапфиров', 'Волшебн', 'Серебрян', 'Тайн'];
+const NOUN = [['долина', 'f'], ['лес', 'm'], ['замок', 'm'], ['сад', 'm'], ['берег', 'm'], ['остров', 'm'], ['гора', 'f'], ['поляна', 'f'], ['бухта', 'f'], ['роща', 'f'], ['башня', 'f'], ['озеро', 'n'], ['королевство', 'n'], ['ущелье', 'n'], ['город', 'm']];
+const ENDING = { m: 'ый', f: 'ая', n: 'ое' };
+export function worldName(w) {
+  if (w === 0) return 'Королевский замок';
+  const adj = ADJ[(w - 1) % ADJ.length];
+  const [noun, g] = NOUN[((w - 1) * 4 + Math.floor((w - 1) / ADJ.length)) % NOUN.length];
+  return adj + ENDING[g] + ' ' + noun;
+}
+// Оттенок фона мира: [поворот цвета, насыщенность, яркость]
+const THEMES = [[0, 1, 1], [-28, 1.15, 1.02], [150, 0.9, 0.82], [40, 1.1, 1], [-70, 1, 0.95], [95, 0.95, 0.9], [200, 0.85, 0.78], [-45, 1.2, 1.03], [20, 1.25, 1.05], [250, 0.9, 0.88]];
+export const worldTheme = w => THEMES[w % THEMES.length];
+
+/* ================= Формы поля ================= */
 const F = '########';
 const SHAPES = [
   [F, F, F, F, F, F, F, F, F],
@@ -26,6 +45,30 @@ const SHAPES = [
   [F, F, F, F, '#  ##  #', F, F, F, F],
 ];
 
+// Случайная симметричная форма: из полного поля вырезаются углы, выемки и окна
+function proceduralMask(rng) {
+  const m = Array.from({ length: ROWS }, () => Array(COLS).fill(true));
+  const cut = (r, c) => { if (r >= 0 && r < ROWS && c >= 0 && c < COLS / 2) { m[r][c] = false; m[r][COLS - 1 - c] = false; } };
+  const int = k => Math.floor(rng() * k);
+  const ops = [
+    () => { const s = 1 + int(2); for (let i = 0; i < s; i++) for (let j = 0; j < s - i; j++) cut(i, j); },                 // верхние углы
+    () => { const s = 1 + int(2); for (let i = 0; i < s; i++) for (let j = 0; j < s - i; j++) cut(ROWS - 1 - i, j); },      // нижние углы
+    () => { const r0 = 3 + int(2), h = 1 + int(3); for (let i = 0; i < h; i++) cut(r0 + i, 3); },                           // окно в центре
+    () => { const r0 = 2 + int(4), h = 1 + int(2); for (let i = 0; i < h; i++) cut(r0 + i, 0); },                           // выемки по бокам
+    () => { cut(0, 3); if (rng() < 0.5) cut(1, 3); if (rng() < 0.3) cut(0, 2); },                                           // выемка сверху
+    () => { cut(ROWS - 1, 3); if (rng() < 0.4) cut(ROWS - 1, 2); },                                                         // выемка снизу
+    () => { const r0 = 3 + int(2), h = 1 + int(2); for (let i = 0; i < h; i++) cut(r0 + i, 1 + int(2)); },                  // два окна
+  ];
+  const k = 1 + int(3);
+  for (let i = 0; i < k; i++) ops[int(ops.length)]();
+  let cells = 0;
+  for (const row of m) for (const v of row) if (v) cells++;
+  return cells >= 56 ? m : null;
+}
+
+// Когда появляется каждое препятствие (на этом уровне — обучающий уровень только с ним)
+export const INTRO = { ice: 4, crate: 7, chain: 25, key: 45 };
+
 // scale — множитель размера целей, подбирается калибровкой, чтобы уровень укладывался в разумное число ходов
 export function buildLevel(n, scale = 1) {
   const sc = (x, min = 2) => Math.max(min, Math.round(x * scale));
@@ -33,22 +76,34 @@ export function buildLevel(n, scale = 1) {
   const pick = a => a[Math.floor(rng() * a.length)];
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-  const wave = (Math.sin(n * 0.85) + 1) / 2;
-  const tier = Math.min(1, (n - 1) / 70);
-  const diff = Math.min(1, 0.15 + 0.55 * tier + 0.3 * wave);
-  const colors = n < 10 ? 5 : (rng() < 0.25 + 0.4 * diff ? 6 : 5);
+  const royal = n % WORLD_SIZE === 0;          // последний уровень мира — после него праздник
+  const hard = !royal && n % 10 === 0 && n >= 20;
+  const introType = Object.keys(INTRO).find(k => INTRO[k] === n) || null;
 
-  const shape = n <= 3 ? SHAPES[0] : (rng() < 0.3 ? SHAPES[0] : pick(SHAPES));
-  const mask = shape.map(row => [...row].map(ch => ch !== ' '));
-  const ice = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
-  const crates = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  // Сложность идёт волнами по 10 уровней: после сложного уровня — передышка, потом постепенно труднее
+  const tier = Math.min(1, (n - 1) / 70);
+  const pos = ((n - 1) % 10) / 9;
+  let diff = 0.15 + 0.3 * tier + 0.45 * pos * Math.min(1, n / 20) + (rng() - 0.5) * 0.12;
+  diff = Math.max(0.1, Math.min(0.92, diff));
+  if (hard || royal) diff = 1;
+  if (introType) diff = Math.min(diff, 0.3);
+  const colors = n < 10 || introType ? 5 : (rng() < 0.2 + 0.4 * diff ? 6 : 5);
+
+  let mask = null;
+  if (n > 3 && !introType && rng() >= 0.3) {
+    if (n >= 12 && rng() < 0.55) mask = proceduralMask(rng);
+    if (!mask) mask = pick(SHAPES).map(row => [...row].map(ch => ch !== ' '));
+  }
+  if (!mask) mask = SHAPES[0].map(row => [...row].map(ch => ch !== ' '));
+  const grid0 = () => Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  const ice = grid0(), crates = grid0(), chains = grid0();
+  const keys = [];
+  const free = (r, c) => mask[r][c] && !ice[r][c] && !crates[r][c] && !chains[r][c];
 
   // симметричная расстановка препятствий
   const place = (layerGrid, count, minRow, layer2Chance, layer3Chance = 0) => {
     const cand = [];
-    for (let r = minRow; r < ROWS; r++) for (let c = 0; c < COLS / 2; c++) {
-      if (mask[r][c] && !ice[r][c] && !crates[r][c]) cand.push([r, c]);
-    }
+    for (let r = minRow; r < ROWS; r++) for (let c = 0; c < COLS / 2; c++) if (free(r, c)) cand.push([r, c]);
     shuffle(cand);
     let placed = 0;
     for (const [r, c] of cand) {
@@ -57,7 +112,7 @@ export function buildLevel(n, scale = 1) {
       const layers = roll < layer3Chance ? 3 : roll < layer2Chance ? 2 : 1;
       const mc = COLS - 1 - c;
       layerGrid[r][c] = layers; placed++;
-      if (mask[r][mc] && !ice[r][mc] && !crates[r][mc] && placed < count + 1) { layerGrid[r][mc] = layers; placed++; }
+      if (free(r, mc) && placed < count + 1) { layerGrid[r][mc] = layers; placed++; }
     }
     return placed;
   };
@@ -68,16 +123,32 @@ export function buildLevel(n, scale = 1) {
   else if (n === 2) goals.push({ type: 'collect', color: 1, count: sc(12, 5) }, { type: 'collect', color: 4, count: sc(12, 5) });
   else if (n === 3) goals.push({ type: 'collect', color: 2, count: sc(22, 5) });
   else {
-    if (n === 4) chosen = ['ice'];
-    else if (n === 7) chosen = ['crate'];
+    if (introType) chosen = [introType];
     else {
-      const types = ['collect', 'ice'];
-      if (n >= 7) types.push('crate');
+      // у каждого мира есть «любимое» препятствие — оно встречается чаще
+      const wrng = mulberry32(worldOf(n) * 104729 + 7);
+      const all = ['collect', 'ice', 'crate', 'chain', 'key'];
+      const fav = all[1 + Math.floor(wrng() * 4)];
+      const weight = { collect: 1.3, ice: 1, crate: 1, chain: 0.8, key: 0.7 };
+      const types = all.filter(t => t === 'collect' || n > INTRO[t]);
       let k = 1;
       if (n >= 6 && rng() < 0.45 + 0.3 * diff) k = 2;
       if (n >= 20 && rng() < 0.25 * diff) k = 3;
-      chosen = shuffle(types).slice(0, Math.min(k, types.length));
+      if (hard) k = Math.max(k, 2);
+      if (royal) k = 3;
+      k = Math.min(k, types.length);
+      chosen = [];
+      const pool = types.slice();
+      while (chosen.length < k) {
+        const ws = pool.map(t => weight[t] * (t === fav ? 2 : 1));
+        let x = rng() * ws.reduce((a, b) => a + b, 0), i = 0;
+        while (i < pool.length - 1 && x >= ws[i]) x -= ws[i++];
+        chosen.push(pool.splice(i, 1)[0]);
+      }
     }
+    // сначала препятствия, которые занимают клетки, ключи — в конце
+    const order = ['crate', 'chain', 'ice', 'collect', 'key'];
+    chosen.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     for (const t of chosen) {
       if (t === 'collect') {
         const nc = rng() < 0.5 ? 1 : 2;
@@ -90,27 +161,54 @@ export function buildLevel(n, scale = 1) {
       } else if (t === 'crate') {
         const cnt = place(crates, sc(6 + 14 * diff), 2, n > 10 ? 0.3 + diff * 0.5 : 0, n > 40 ? diff * 0.3 : 0);
         if (cnt) goals.push({ type: 'crate', count: cnt });
+      } else if (t === 'chain') {
+        const cnt = place(chains, sc(6 + 10 * diff), 1, 0);
+        if (cnt) goals.push({ type: 'chain', count: cnt });
+      } else if (t === 'key') {
+        // ключи лежат наверху своих столбцов, их нужно опустить до нижней клетки
+        const want = Math.min(4, sc(1.6 + 1.6 * diff, 1));
+        const colsOrder = shuffle([...Array(COLS).keys()]);
+        for (const c of colsOrder) {
+          if (keys.length >= want) break;
+          let r = 0;
+          while (r < ROWS && !mask[r][c]) r++;
+          if (r >= ROWS - 3 || !free(r, c)) continue;
+          keys.push([r, c]);
+        }
+        if (keys.length) goals.push({ type: 'key', count: keys.length });
       }
     }
     if (!goals.length) goals.push({ type: 'collect', color: 0, count: sc(20, 5) });
   }
 
-  let collect = 0, layersIce = 0, layersCrate = 0, cells = 0;
+  let collect = 0, layersIce = 0, layersCrate = 0, nChain = 0, cells = 0;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    layersIce += ice[r][c]; layersCrate += crates[r][c]; if (mask[r][c]) cells++;
+    layersIce += ice[r][c]; layersCrate += crates[r][c]; nChain += chains[r][c]; if (mask[r][c]) cells++;
   }
   for (const g of goals) if (g.type === 'collect') collect += g.count;
-  const features = { collect, ice: layersIce, crate: layersCrate, six: colors === 6 ? 1 : 0, goals: goals.length, cells, diff };
-  return { n, colors, mask, ice, crates, goals, diff, features };
+  const features = { collect, ice: layersIce, crate: layersCrate, chain: nChain, key: keys.length, six: colors === 6 ? 1 : 0, goals: goals.length, cells, diff };
+  // ключи требуют планирования, поэтому такие уровни калибруются с запасом
+  const ease = introType ? 1 : keys.length ? 0.2 : 0;   // обучающие уровни — с максимальным запасом
+  return { n, colors, mask, ice, crates, chains, keys, goals, diff, ease, features, hard, royal, introType };
+}
+
+// Бонусная игра после праздника: проиграть нельзя, каждая собранная фишка — монета
+export const BONUS_MOVES = 15;
+export function buildBonus(n) {
+  const grid0 = v => Array.from({ length: ROWS }, () => Array(COLS).fill(v));
+  return {
+    n, bonus: true, colors: 5, mask: grid0(true), ice: grid0(0), crates: grid0(0), chains: grid0(0), keys: [],
+    goals: [{ type: 'coin', count: 0 }], diff: 0, moves: BONUS_MOVES, t1: 1e9, t2: 1e9, t3: 1e9,
+  };
 }
 
 // Целевая доля побед бота-симулятора (без инструментов и бонусов).
 // Живой игрок с инструментами проходит уровни заметно чаще.
 // Первые уровни почти гарантированно проходимы, дальше — волнами, но не ниже ~60%.
-export function targetWinRate(n, diff) {
-  if (n <= 5) return 0.97;
+export function targetWinRate(n, diff, ease = 0) {
+  if (n <= 5 || ease >= 1) return 0.97;
   if (n <= 15) return 0.92 - 0.15 * diff;
-  return Math.max(0.6, 0.95 - 0.35 * diff);
+  return Math.min(0.92, Math.max(0.6, 0.95 - 0.35 * diff) + ease);
 }
 
 // Ходы и множитель целей:
@@ -118,11 +216,16 @@ export function targetWinRate(n, diff) {
 //  2) дальше — калибровка той же симуляцией прямо в браузере (js/calib-worker.js), результат кешируется;
 //  3) пока калибровки нет (или воркер недоступен) — приблизительная формула FIT.
 export const MIN_MOVES = 15, MAX_MOVES = 40;
+// Бот считает каждый ход идеально, человек — нет: к откалиброванным ходам добавляется запас.
+const HUMAN_MARGIN = 1.1;
+const TABLE_OK = GEN === GEN_VERSION;
 const runtime = new Map();
 export function setCalibration(n, data) { runtime.set(n, data); }
-export function hasCalibration(n) { return (n < MOVES.length && !!MOVES[n]) || runtime.has(n); }
+const inTable = n => TABLE_OK && n < MOVES.length && !!MOVES[n];
+export function hasCalibration(n) { return inTable(n) || runtime.has(n); }
 
 function fitMoves(lv) {
+  if (!TABLE_OK) return 30;
   const f = lv.features;
   let m = FIT.b0;
   for (const k in FIT.w) m += FIT.w[k] * (f[k] || 0);
@@ -131,9 +234,10 @@ function fitMoves(lv) {
 
 export function generateLevel(n) {
   let moves = 0, scale = 1;
-  if (n < MOVES.length && MOVES[n]) { moves = MOVES[n]; scale = SCALE[n] || 1; }
+  if (inTable(n)) { moves = MOVES[n]; scale = SCALE[n] || 1; }
   else if (runtime.has(n)) ({ moves, scale } = runtime.get(n));
   const lv = buildLevel(n, scale);
   if (!moves) moves = fitMoves(lv);
+  moves = Math.ceil(moves * HUMAN_MARGIN) + 1;
   return { ...lv, moves, t1: moves * 55, t2: moves * 125, t3: moves * 200 };
 }

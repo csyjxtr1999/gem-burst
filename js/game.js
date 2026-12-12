@@ -1,7 +1,7 @@
-import { COLS, ROWS, generateLevel, setCalibration, hasCalibration } from './levels.js';
+import { COLS, ROWS, generateLevel, setCalibration, hasCalibration, buildBonus, worldOf, worldName, worldTheme, WORLD_SIZE, GEN_VERSION } from './levels.js';
 import { sfx, unlock, setEnabled, vibrate } from './audio.js';
 import { initSky } from './sky.js';
-import { COLORS, RAINBOW, PIECES, IMG, imgSrc, loadImages, makeGemSprite, drawSpecial, drawCrate, drawIce, canvasIcon, roundRectPath } from './gfx.js';
+import { COLORS, RAINBOW, PIECES, IMG, imgSrc, loadImages, makeGemSprite, drawSpecial, drawCrate, drawIce, drawChain, drawKey, drawArrow, canvasIcon, roundRectPath } from './gfx.js';
 
 const $ = s => document.querySelector(s);
 const TAU = Math.PI * 2;
@@ -13,26 +13,42 @@ const DIRS4 = [[0, 1], [1, 0], [0, -1], [-1, 0]];
 /* ================= Сохранение ================= */
 const SAVE_KEY = 'gemburst-save-v1';
 const DEFAULT_SAVE = {
-  level: 1, coins: 300, stars: {}, sound: true,
+  level: 1, coins: 300, stars: {}, starsTotal: null, sound: true,
   tools: { hammer: 3, row: 2, col: 2, shuffle: 2 },
   pre: { rocket: 2, bomb: 2, light: 1 },
+  seen: {},                       // какие подсказки о новых препятствиях уже показаны
+  daily: { day: '', streak: 0 },  // ежедневный подарок
+  pendingBonus: 0,                // номер уровня, после которого ещё не сыграна «Золотая лихорадка»
 };
+const STARS_KEEP = 40;            // звёзды по уровням храним только для последних (карта показывает 15), сумму — отдельно
 function loadSave() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(SAVE_KEY)) || {}; } catch (e) { /* empty */ }
-  return {
+  if (!s || typeof s !== 'object') s = {};
+  const out = {
     ...DEFAULT_SAVE, ...s,
     tools: { ...DEFAULT_SAVE.tools, ...(s.tools || {}) },
     pre: { ...DEFAULT_SAVE.pre, ...(s.pre || {}) },
     stars: { ...(s.stars || {}) },
+    seen: { ...(s.seen || {}) },
+    daily: { ...DEFAULT_SAVE.daily, ...(s.daily || {}) },
   };
+  out.level = Math.max(1, Math.floor(+out.level) || 1);
+  out.coins = Math.max(0, Math.floor(+out.coins) || 0);
+  if (out.starsTotal == null) out.starsTotal = Object.values(out.stars).reduce((a, b) => a + (+b || 0), 0);
+  return out;
 }
 const save = loadSave();
-const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* quota */ } };
+function persist() {
+  for (const k in save.stars) if (+k < save.level - STARS_KEEP) delete save.stars[k];
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* quota */ }
+}
+const fmt = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e5 ? Math.round(n / 1e3) + 'k' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(n));
 setEnabled(save.sound);
 
 /* ================= Калибровка уровней за пределами таблицы ================= */
-const CALIB_KEY = 'gemburst-calib-v1';
+const CALIB_KEY = 'gemburst-calib-v' + GEN_VERSION;
+try { localStorage.removeItem('gemburst-calib-v1'); } catch (e) { /* empty */ }
 let calibCache = {};
 try { calibCache = JSON.parse(localStorage.getItem(CALIB_KEY)) || {}; } catch (e) { /* empty */ }
 for (const k in calibCache) setCalibration(+k, calibCache[k]);
@@ -68,7 +84,7 @@ function ensureCalibrated(n) {
     calibWaiters.get(n).push(res);
   });
 }
-const prefetchLevels = () => { ensureCalibrated(save.level); ensureCalibrated(save.level + 1); };
+const prefetchLevels = () => { ensureCalibrated(save.level); ensureCalibrated(save.level + 1); ensureCalibrated(save.level + 2); };
 
 const TOOL_PRICE = { hammer: 150, row: 200, col: 200, shuffle: 100 };
 const PRE_PRICE = { rocket: 120, bomb: 150, light: 250 };
@@ -118,7 +134,8 @@ let TS = 44, DPR = 1, sprites = [];
 
 function resize() {
   const wrap = $('#boardWrap');
-  const rect = wrap.getBoundingClientRect();
+  // размеры вёрстки, а не getBoundingClientRect: экран может быть в середине анимации появления (масштаб)
+  const rect = { width: wrap.clientWidth, height: wrap.clientHeight };
   if (!rect.width || !rect.height) return;
   DPR = Math.min(window.devicePixelRatio || 1, 3);
   const pad = 4;
@@ -138,6 +155,9 @@ function buildIcons() {
   icons.gem = PIECES.map(imgSrc);
   icons.ice = canvasIcon(96, (c, s) => drawIce(c, 4, 4, s - 8, 2));
   icons.crate = imgSrc('package');
+  icons.chain = imgSrc('chains');
+  icons.key = imgSrc('key');
+  icons.coin = imgSrc('coin');
   icons.rocket = imgSrc('rocket');
   icons.bomb = imgSrc('bomb');
   icons.light = canvasIcon(128, (c, s) => { c.translate(s / 2, s / 2); drawSpecial(c, { special: 'light', color: 0, id: 0 }, s, 0.3, []); });
@@ -153,11 +173,12 @@ const dying = [], particles = [], fx = [];
 let shake = 0, flash = 0, time = 0;
 
 function newTile(color, special = null) {
-  return { id: ++tileId, color, special, x: 0, y: 0, scale: 1, alpha: 1, sx: 1, sy: 1, activated: false, flash: 0 };
+  return { id: ++tileId, color, special, key: false, x: 0, y: 0, scale: 1, alpha: 1, sx: 1, sy: 1, activated: false, flash: 0 };
 }
+function newKey() { const t = newTile(-1); t.key = true; return t; }
 const inB = (r, c) => r >= 0 && c >= 0 && r < ROWS && c < COLS;
 const cellAt = (r, c) => (inB(r, c) ? grid[r][c] : null);
-const swappable = (r, c) => { const cl = cellAt(r, c); return !!(cl && cl.p && !cl.crate && cl.tile); };
+const swappable = (r, c) => { const cl = cellAt(r, c); return !!(cl && cl.p && !cl.crate && !cl.chain && cl.tile); };
 const randColor = () => Math.floor(Math.random() * level.colors);
 function colorAt(r, c) {
   if (!inB(r, c)) return -1;
@@ -228,7 +249,7 @@ function decideSpecial(g) {
 function tileById(id) { return grid[Math.floor(id / COLS)][id % COLS].tile; }
 
 function pickSpawnPos(g, sp, swapIds) {
-  const ok = id => { const t = tileById(id); return t && !t.special; };
+  const ok = id => { const t = tileById(id); return t && !t.special && !grid[Math.floor(id / COLS)][id % COLS].chain; };
   if (swapIds) for (const id of swapIds) if (g.cells.has(id) && ok(id)) return id;
   if (sp === 'bomb') {
     const cnt = new Map();
@@ -294,6 +315,7 @@ function fillBoard() {
       const t = newTile(col); t.x = c; t.y = r;
       cell.tile = t;
     }
+    for (const [r, c] of level.keys) { const t = newKey(); t.x = c; t.y = r; grid[r][c].tile = t; }
     if (!findGroups().length && findMove()) return;
   }
 }
@@ -324,12 +346,14 @@ function updateFx(dt) {
     f.t = (f.t || 0) + dt;
     if (f.type === 'rocket') {
       f.x += f.dx * f.speed * dt; f.y += f.dy * f.speed * dt;
-      if (Math.random() < 0.9) particles.push({ x: f.x - f.dx * 0.3, y: f.y - f.dy * 0.3, vx: rand(-1, 1) - f.dx * 2, vy: rand(-1, 1) - f.dy * 2, life: 0.35, max: 0.35, color: pickR(['#fff3a0', '#ffb000', '#ff5a00']), size: rand(0.08, 0.16), g: 0, rot: 0, vr: 0, kind: 'dot' });
-      if (f.x < -2 || f.x > COLS + 2 || f.y < -2 || f.y > ROWS + 2) fx.splice(i, 1);
+      const trail = f.skin === 'arrow' ? ['#ffffff', '#fff3a0', '#bfe8ff'] : f.skin === 'comet' ? ['#fff3a0', '#ff8a3d', '#ff4f7b', '#9ad8ff'] : ['#fff3a0', '#ffb000', '#ff5a00'];
+      const n = f.skin === 'comet' ? 2 : 1;
+      for (let k = 0; k < n; k++) if (Math.random() < 0.9) particles.push({ x: f.x - f.dx * 0.3 + rand(-0.15, 0.15) * (n - 1), y: f.y - f.dy * 0.3, vx: rand(-1, 1) - f.dx * 2, vy: rand(-1, 1) - f.dy * 2, life: 0.35, max: 0.35, color: pickR(trail), size: rand(0.08, 0.16), g: 0, rot: Math.random() * TAU, vr: 0, kind: f.skin === 'arrow' ? 'star' : 'dot' });
+      if (f.x < -3 || f.x > COLS + 3 || f.y < -3 || f.y > ROWS + 3) fx.splice(i, 1);
     } else if (f.type === 'prop') {
       if (f.track) f.track();
       if (f.dead) fx.splice(i, 1);
-    } else if (f.t >= f.life) fx.splice(i, 1);
+    } else if (f.dead || f.t >= f.life) fx.splice(i, 1);
   }
 }
 
@@ -356,7 +380,28 @@ function drawFx() {
   }
   c.globalAlpha = 1;
   for (const f of fx) {
-    if (f.type === 'rocket') {
+    if (f.type === 'rocket' && f.skin === 'arrow') {
+      c.save(); c.translate(f.x * TS, f.y * TS); c.rotate(Math.atan2(f.dy, f.dx));
+      drawArrow(c, TS);
+      c.restore();
+    } else if (f.type === 'rocket' && f.skin === 'comet') {
+      c.save(); c.translate(f.x * TS, f.y * TS);
+      const S = TS * 1.7;
+      if (IMG.comet) {
+        // на картинке комета летит влево-вниз, доворачиваем до направления полёта
+        c.rotate(Math.atan2(f.dy, f.dx) - Math.PI * 0.75);
+        c.drawImage(IMG.comet, -S * 0.3, -S * 0.7, S, S);
+      } else {
+        c.fillStyle = '#ff6a3d'; c.beginPath(); c.arc(0, 0, TS * 0.3, 0, TAU); c.fill();
+      }
+      c.restore();
+    } else if (f.type === 'hammer') {
+      c.save(); c.globalAlpha = f.alpha;
+      c.translate((f.x + 0.72) * TS, (f.y + 0.72) * TS); c.rotate(f.rot);
+      const S = TS * 1.5;
+      if (IMG.hammer) c.drawImage(IMG.hammer, -S * 0.93, -S * 0.93, S, S);
+      c.restore();
+    } else if (f.type === 'rocket') {
       c.save(); c.translate(f.x * TS, f.y * TS); c.rotate(Math.atan2(f.dy, f.dx));
       const S = TS;
       c.fillStyle = 'rgba(255,200,60,0.55)';
@@ -463,16 +508,39 @@ function render() {
   }
   for (const t of dying) drawTile(t, 0, 0, false);
 
-  // ящики
+  // ящики и цепи
   for (let r = 0; r < ROWS; r++) for (let cc = 0; cc < COLS; cc++) {
     const cell = grid[r][cc];
-    if (cell.p && cell.crate) drawCrate(c, cc * TS, r * TS, TS, cell.crate);
+    if (!cell.p) continue;
+    if (cell.crate) drawCrate(c, cc * TS, r * TS, TS, cell.crate);
+    else if (cell.chain) drawChain(c, cc * TS, r * TS, TS);
   }
 
-  // подсветка клетки для инструмента
+  // выходы для ключей: стрелки под нижними клетками
+  const keyG = goalOf('key');
+  if (keyG && keyG.left > 0) {
+    const o = (Math.sin(time * 4) + 1) * TS * 0.03;
+    c.fillStyle = '#ffd83d'; c.strokeStyle = 'rgba(90,40,0,0.8)'; c.lineWidth = TS * 0.035; c.lineJoin = 'round';
+    for (let cc = 0; cc < COLS; cc++) {
+      const r = exits[cc];
+      if (r < 0) continue;
+      const x = (cc + 0.5) * TS, y = (r + 1) * TS - TS * 0.12 + o;
+      c.beginPath(); c.moveTo(x - TS * 0.17, y - TS * 0.07); c.lineTo(x + TS * 0.17, y - TS * 0.07); c.lineTo(x, y + TS * 0.08); c.closePath();
+      c.stroke(); c.fill();
+    }
+  }
+
+  // подсветка для инструмента: молот — вся доска, стрела — ряд под пальцем, комета — столбец
   if (activeTool && activeTool !== 'shuffle') {
-    c.fillStyle = `rgba(255,214,10,${0.08 + 0.06 * Math.sin(time * 6)})`;
+    const a = 0.1 + 0.06 * Math.sin(time * 6);
+    c.fillStyle = `rgba(255,214,10,${a})`;
     c.fillRect(0, 0, COLS * TS, ROWS * TS);
+    if (toolHover && inB(toolHover.r, toolHover.c)) {
+      c.fillStyle = `rgba(255,240,120,${0.28 + a})`;
+      if (activeTool === 'row') c.fillRect(0, toolHover.r * TS, COLS * TS, TS);
+      else if (activeTool === 'col') c.fillRect(toolHover.c * TS, 0, TS, ROWS * TS);
+      else { roundRectPath(c, toolHover.c * TS + 2, toolHover.r * TS + 2, TS - 4, TS - 4, TS * 0.2); c.fill(); }
+    }
   }
 
   drawFx();
@@ -493,8 +561,9 @@ function drawTile(t, hx, hy, isSel) {
   if (isSel) s *= 1.08 + 0.04 * Math.sin(time * 10);
   c.scale(s * t.sx, s * t.sy);
   c.globalAlpha = t.alpha;
-  if (t.special) drawSpecial(c, t, TS, time, sprites);
-  else c.drawImage(sprites[t.color], -TS / 2, -TS / 2, TS, TS);
+  if (t.key) drawKey(c, TS, time, t.id);
+  else if (t.special) drawSpecial(c, t, TS, time, sprites);
+  else if (sprites[t.color]) c.drawImage(sprites[t.color], -TS / 2, -TS / 2, TS, TS);
   if (t.flash > 0) {
     c.globalAlpha = t.flash * 0.8;
     c.fillStyle = '#fff';
@@ -511,10 +580,15 @@ function addScore(n, x, y, show = true) {
 }
 
 function collectGoal(t) {
+  if (level.bonus) { goals[0].left++; bumpGoal(goals[0]); if (Math.random() < 0.35) flyToGoal(icons.coin, t.x + 0.5, t.y + 0.5, goals[0]); return; }
   if (t.color < 0 || t.special === 'light') return;
   for (const g of goals) {
-    if (g.type === 'collect' && g.color === t.color && g.left > 0) { g.left--; bumpGoal(g); }
+    if (g.type === 'collect' && g.color === t.color && g.left > 0) { g.left--; bumpGoal(g); flyToGoal(icons.gem[t.color], t.x + 0.5, t.y + 0.5, g); }
   }
+}
+function goalHit(type, r, c) {
+  const g = goalOf(type);
+  if (g && g.left > 0) { g.left--; bumpGoal(g); flyToGoal(goalIcon(g), c + 0.5, r + 0.5, g); }
 }
 
 function goalOf(type) { return goals.find(g => g.type === type); }
@@ -525,7 +599,7 @@ function damageIce(r, c) {
   cell.ice--;
   sfx.ice();
   burst(c + 0.5, r + 0.5, '#d8f6ff', 6, 4, 'shard');
-  if (!cell.ice) { const g = goalOf('ice'); if (g && g.left > 0) { g.left--; bumpGoal(g); } }
+  if (!cell.ice) goalHit('ice', r, c);
   hudDirty = true;
 }
 
@@ -536,9 +610,23 @@ function damageCrate(r, c) {
   sfx.crate();
   burst(c + 0.5, r + 0.5, '#d18a3f', 8, 5, 'shard');
   if (!cell.crate) {
-    const g = goalOf('crate'); if (g && g.left > 0) { g.left--; bumpGoal(g); }
+    goalHit('crate', r, c);
     addScore(60, c + 0.5, r + 0.5);
   }
+  hudDirty = true;
+}
+
+// Цепь рвётся от совпадения с этой фишкой или от любого бонуса; сама фишка остаётся
+function damageChain(r, c) {
+  const cell = grid[r][c];
+  if (!cell.chain) return;
+  cell.chain = 0;
+  sfx.chain(); vibrate(12);
+  burst(c + 0.5, r + 0.5, '#c9d1dc', 9, 5, 'shard');
+  fx.push({ type: 'ring', x: c + 0.5, y: r + 0.5, t: 0, life: 0.25, maxR: 0.7, color: '#e8eef7' });
+  if (cell.tile) { cell.tile.sx = 1.25; cell.tile.sy = 1.25; tween(cell.tile, { sx: 1, sy: 1 }, 0.25, ease.outBack); }
+  goalHit('chain', r, c);
+  addScore(40, c + 0.5, r + 0.5);
   hudDirty = true;
 }
 
@@ -568,8 +656,14 @@ function hitCell(r, c, queue) {
   const cell = grid[r][c];
   if (!cell.p) return;
   if (cell.crate) { damageCrate(r, c); return; }
+  if (cell.chain) { damageChain(r, c); return; }
   const t = cell.tile;
   if (t) {
+    if (t.key) {   // ключ нельзя уничтожить
+      t.sx = 1.15; t.sy = 1.15; tween(t, { sx: 1, sy: 1 }, 0.2, ease.outBack);
+      damageIce(r, c);
+      return;
+    }
     if (t.special) {
       if (!t.activated) { t.activated = true; t.flash = 1; queue.push({ r, c, tile: t }); }
       return;
@@ -587,7 +681,7 @@ async function clearCells(set, keep, queue) {
       const rr = r + dr, cc = c + dc;
       if (inB(rr, cc) && grid[rr][cc].crate) crateHits.add(rr * COLS + cc);
     }
-    if (keep.has(id)) { damageIce(r, c); continue; }
+    if (keep.has(id)) { damageChain(r, c); damageIce(r, c); continue; }
     hitCell(r, c, queue);
   }
   for (const id of crateHits) damageCrate(Math.floor(id / COLS), id % COLS);
@@ -659,8 +753,16 @@ async function explode(r, c, R, color, queue) {
 }
 
 function pickPropTarget(r0, c0, reserved) {
-  const iceG = goalOf('ice'), crateG = goalOf('crate');
+  const iceG = goalOf('ice'), crateG = goalOf('crate'), chainG = goalOf('chain'), keyG = goalOf('key');
   const needColors = new Set(goals.filter(g => g.type === 'collect' && g.left > 0).map(g => g.color));
+  // клетки прямо под ключами — убрать их значит опустить ключ
+  const underKey = new Set();
+  if (keyG && keyG.left > 0) for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS - 1; r++) {
+    const t = grid[r][c].tile;
+    if (!t || !t.key) continue;
+    let k = r + 1; while (k < ROWS && !grid[k][c].p) k++;
+    if (k < ROWS) underKey.add(k * COLS + c);
+  }
   let best = [], bestScore = -1;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const cell = grid[r][c];
@@ -669,8 +771,11 @@ function pickPropTarget(r0, c0, reserved) {
     if (reserved.has(r * COLS + c)) continue;
     let s = -1;
     if (cell.crate) s = crateG && crateG.left > 0 ? 5 : 2;
+    else if (cell.chain) s = chainG && chainG.left > 0 ? 5 : 2;
+    else if (cell.tile && cell.tile.key) s = -1;
     else if (cell.ice) s = iceG && iceG.left > 0 ? 4 + cell.ice : 1.5;
     else if (cell.tile && !cell.tile.activated) s = (needColors.has(cell.tile.color) && !cell.tile.special) ? 3 : (cell.tile.special ? 0.5 : 1);
+    if (s >= 0 && underKey.has(r * COLS + c)) s = Math.max(s, 4.5);
     if (s < 0) continue;
     if (s > bestScore) { bestScore = s; best = [{ r, c }]; } else if (s === bestScore) best.push({ r, c });
   }
@@ -702,7 +807,7 @@ function mostCommonColor() {
   const cnt = Array(6).fill(0);
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const t = grid[r][c].tile;
-    if (t && !t.special && !t.activated) cnt[t.color]++;
+    if (t && !t.special && !t.activated && t.color >= 0) cnt[t.color]++;
   }
   let best = 0;
   for (let i = 1; i < cnt.length; i++) if (cnt[i] > cnt[best]) best = i;
@@ -766,7 +871,7 @@ async function comboSwap(ta, ra, ca, tb, rb, cb) {
       showBanner(O.special === 'bomb' ? 'Бомбопад!' : O.special === 'prop' ? 'Вертолёты!' : 'Ракетный дождь!', true);
       await lightning(Lr, Lc, O.color, queue, isR(O.special) ? 'rocket' : O.special);
     } else {
-      await lightning(Lr, Lc, O.color, queue);
+      await lightning(Lr, Lc, O.color >= 0 ? O.color : mostCommonColor(), queue);
     }
     addScore(300, Lc + 0.5, Lr + 0.5);
   } else if (sa && sb) {
@@ -800,13 +905,48 @@ async function comboSwap(ta, ra, ca, tb, rb, cb) {
   await runSpecials(queue);
 }
 
+/* ================= Инструменты: стрела, комета, молот ================= */
+// Стрела пролетает весь ряд слева направо
+async function fireArrow(r, queue) {
+  const SPEED = 24;
+  sfx.arrow(); vibrate(15);
+  fx.push({ type: 'rocket', skin: 'arrow', x: -0.6, y: r + 0.5, dx: 1, dy: 0, speed: SPEED });
+  await wait(0.1 / SPEED);
+  for (let c = 0; c < COLS; c++) { await wait(1 / SPEED); hitCell(r, c, queue); }
+}
+// Комета падает сверху и пробивает весь столбец
+async function fireComet(c, queue) {
+  const SPEED = 20;
+  sfx.comet(); vibrate(20);
+  fx.push({ type: 'rocket', skin: 'comet', x: c + 0.5, y: -1.2, dx: 0, dy: 1, speed: SPEED });
+  await wait(0.7 / SPEED);
+  for (let r = 0; r < ROWS; r++) { await wait(1 / SPEED); hitCell(r, c, queue); }
+  shake = Math.max(shake, 9); flash = Math.max(flash, 0.25);
+  sfx.bomb(); vibrate(40);
+  fx.push({ type: 'ring', x: c + 0.5, y: ROWS - 0.3, t: 0, life: 0.4, maxR: 1.6, color: '#ff8a3d' });
+  burst(c + 0.5, ROWS - 0.4, '#ffb000', 16, 8);
+}
+async function hammerStrike(r, c, queue) {
+  const h = { type: 'hammer', x: c + 0.5, y: r + 0.5, rot: 1.0, alpha: 0, t: 0, life: 99 };
+  fx.push(h);
+  tween(h, { alpha: 1 }, 0.08);
+  await tween(h, { rot: 1.25 }, 0.14, ease.outQuad);   // замах
+  await tween(h, { rot: -0.12 }, 0.11, ease.inQuad);   // удар
+  sfx.crate(); vibrate(30); shake = Math.max(shake, 6);
+  burst(c + 0.5, r + 0.5, '#ffd60a', 12, 6, 'star');
+  fx.push({ type: 'ring', x: c + 0.5, y: r + 0.5, t: 0, life: 0.3, maxR: 0.9, color: '#fff' });
+  hitCell(r, c, queue);
+  tween(h, { alpha: 0 }, 0.2).then(() => { h.dead = true; });
+  await wait(0.1);
+}
+
 /* ================= Гравитация ================= */
 function verticalBlocked(r, c) {
   let rr = r - 1;
   while (rr >= 0 && !grid[rr][c].p) rr--;
   if (rr < 0) return false;
   const a = grid[rr][c];
-  if (a.crate) return true;
+  if (a.crate || a.chain) return true;
   if (a.tile) return false;
   return verticalBlocked(rr, c);
 }
@@ -833,7 +973,7 @@ function applyGravity() {
           continue;
         }
         const above = grid[rr][c];
-        if (!above.crate && above.tile) { cell.tile = above.tile; above.tile = null; moved.add(cell.tile); v = true; }
+        if (!above.crate && !above.chain && above.tile) { cell.tile = above.tile; above.tile = null; moved.add(cell.tile); v = true; }
       }
     }
     outer:
@@ -844,7 +984,7 @@ function applyGravity() {
         const sc = c + dc;
         if (sc < 0 || sc >= COLS) continue;
         const src = grid[r - 1][sc];
-        if (!src.p || src.crate || !src.tile) continue;
+        if (!src.p || src.crate || src.chain || !src.tile) continue;
         cell.tile = src.tile; src.tile = null; moved.add(cell.tile); changed = true;
         break outer;
       }
@@ -858,17 +998,49 @@ function applyGravity() {
   return list;
 }
 
+// Нижняя клетка каждого столбца — выход для ключей
+let exits = [];
+function computeExits() {
+  exits = [];
+  for (let c = 0; c < COLS; c++) { let r = ROWS - 1; while (r >= 0 && !grid[r][c].p) r--; exits.push(r); }
+}
+function collectKeys() {
+  let any = false;
+  for (let c = 0; c < COLS; c++) {
+    const r = exits[c];
+    if (r < 0) continue;
+    const cell = grid[r][c], t = cell.tile;
+    if (!t || !t.key || cell.chain) continue;
+    cell.tile = null; any = true;
+    dying.push(t);
+    tween(t, { scale: 1.6, alpha: 0 }, 0.3, ease.outQuad).then(() => { const i = dying.indexOf(t); if (i >= 0) dying.splice(i, 1); });
+    burst(c + 0.5, r + 0.5, '#ffd60a', 16, 6, 'star');
+    fx.push({ type: 'ring', x: c + 0.5, y: r + 0.5, t: 0, life: 0.4, maxR: 1.2, color: '#ffe44d' });
+    sfx.key(); vibrate(25);
+    goalHit('key', r, c);
+    addScore(150, c + 0.5, r + 0.5);
+  }
+  return any;
+}
+
 async function settle() {
-  const list = applyGravity();
-  if (!list.length) return;
-  await Promise.all(list.map(t => {
-    const dist = Math.hypot(t.x - t.tx, t.y - t.ty);
-    const dur = 0.07 + Math.sqrt(dist) * 0.1;
-    return tween(t, { x: t.tx, y: t.ty }, dur, ease.inQuad).then(() => {
-      t.sx = 1.12; t.sy = 0.86;
-      tween(t, { sx: 1, sy: 1 }, 0.18, ease.outBack);
-    });
-  }));
+  for (let guard = 0; guard < 12; guard++) {
+    const list = applyGravity();
+    if (list.length) {
+      let landed = false;
+      await Promise.all(list.map(t => {
+        const dist = Math.hypot(t.x - t.tx, t.y - t.ty);
+        const dur = 0.07 + Math.sqrt(dist) * 0.1;
+        return tween(t, { x: t.tx, y: t.ty }, dur, ease.inQuad).then(() => {
+          t.sx = 1.12; t.sy = 0.86;
+          tween(t, { sx: 1, sy: 1 }, 0.18, ease.outBack);
+          if (!landed) { landed = true; sfx.land(); }
+        });
+      }));
+    }
+    if (!collectKeys()) break;
+    await wait(0.18);
+  }
 }
 
 /* ================= Разрешение хода ================= */
@@ -947,9 +1119,18 @@ async function turn(fn) {
     if (counted !== false) await afterTurn();
     else busy = false;
   } catch (e) {
+    // что-то пошло не так посреди анимации: возвращаем фишки на места и доигрываем ход
     console.error(e);
-    busy = false;
+    recoverBoard();
+    try { await settle(); await resolve(); await afterTurn(); } catch (e2) { console.error(e2); recoverBoard(); busy = false; }
   }
+}
+function recoverBoard() {
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const t = grid[r][c].tile;
+    if (t) { t.x = c; t.y = r; t.scale = 1; t.alpha = 1; t.sx = 1; t.sy = 1; t.flash = 0; t.activated = false; }
+  }
+  dying.length = 0; propReserved.clear();
 }
 
 function useMove() { moves = Math.max(0, moves - 1); hudDirty = true; }
@@ -994,20 +1175,30 @@ function tapSpecial(r, c) {
 
 async function afterTurn() {
   hudDirty = true;
+  if (level.bonus) {
+    if (moves <= 0) { await bonusEnd(); return; }
+    if (!findMove()) await shuffleBoard();
+    busy = false; idleTime = 0;
+    saveSession();
+    return;
+  }
   if (!goalsDone() && !findMove()) await shuffleBoard();
   if (goalsDone()) { await winSequence(); return; }
-  if (moves <= 0) { busy = true; await wait(0.4); showLose(); return; }
+  if (moves <= 0) { busy = true; saveSession(); await wait(0.4); showLose(); return; }
+  if (moves === 5 && lastWarn !== level) { lastWarn = level; showBanner('Осталось 5 ходов!'); }
   busy = false;
   idleTime = 0;
   persist();
+  saveSession();
 }
+let lastWarn = null;
 
-const goalsDone = () => goals.every(g => g.left <= 0);
+const goalsDone = () => !level.bonus && goals.every(g => g.left <= 0);
 
 async function shuffleBoard(silent = false) {
   if (!silent) showToast('Перемешиваем!');
   const cells = [];
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (swappable(r, c)) cells.push([r, c]);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (swappable(r, c) && !grid[r][c].tile.key) cells.push([r, c]);
   const ts = cells.map(([r, c]) => grid[r][c].tile);
   let ok = false;
   for (let attempt = 0; attempt < 150 && !ok; attempt++) {
@@ -1036,39 +1227,35 @@ function useTool(r, c) {
   const tool = activeTool;
   const cell = cellAt(r, c);
   if (!cell || !cell.p) return;
-  if (tool === 'hammer' && !cell.tile && !cell.crate && !cell.ice) return;
+  if (tool === 'hammer' && ((!cell.tile && !cell.crate && !cell.ice) || (cell.tile && cell.tile.key && !cell.ice && !cell.chain && !cell.crate))) { sfx.invalid(); return; }
   setTool(null);
   save.tools[tool]--;
+  persist();
   updateTools();
   turn(async () => {
     const queue = [];
-    if (tool === 'hammer') {
-      sfx.crate(); vibrate(30); shake = 6;
-      burst(c + 0.5, r + 0.5, '#ffd60a', 12, 6, 'star');
-      fx.push({ type: 'ring', x: c + 0.5, y: r + 0.5, t: 0, life: 0.3, maxR: 0.9, color: '#fff' });
-      hitCell(r, c, queue);
-    } else if (tool === 'row') {
-      hitCell(r, c, queue);
-      await fireRocket(r, c, 'h', 2, queue);
-    } else if (tool === 'col') {
-      hitCell(r, c, queue);
-      await fireRocket(r, c, 'v', 0, queue);
-    }
+    if (tool === 'hammer') await hammerStrike(r, c, queue);
+    else if (tool === 'row') await fireArrow(r, queue);
+    else if (tool === 'col') await fireComet(c, queue);
     await runSpecials(queue);
     await settle();
     await resolve();
   });
 }
 
+const TOOL_HINT = { hammer: 'Нажмите на клетку', row: 'Нажмите на ряд', col: 'Нажмите на столбец' };
+let toolHover = null;
 function setTool(t) {
   activeTool = t;
+  toolHover = null;
   document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
-  if (t) showToast('Выберите клетку');
+  if (t) showToast(TOOL_HINT[t] || 'Выберите клетку', 4000);
+  else $('#toast').classList.remove('show');
 }
 
 function onToolButton(tool) {
   unlock();
-  if (state !== 'play') return;
+  if (state !== 'play' || level.bonus) return;
   if (activeTool === tool) { setTool(null); return; }
   if (busy) return;
   if (save.tools[tool] <= 0) { offerBuyTool(tool); return; }
@@ -1076,6 +1263,7 @@ function onToolButton(tool) {
   if (tool === 'shuffle') {
     setTool(null);
     save.tools.shuffle--;
+    persist();
     updateTools();
     turn(async () => { await shuffleBoard(true); });
     return;
@@ -1084,9 +1272,9 @@ function onToolButton(tool) {
   setTool(tool);
 }
 
-const TOOL_NAMES = { hammer: 'Молот', row: 'Стрела', col: 'Пушка', shuffle: 'Микс' };
-const TOOL_DESC = { hammer: 'Разбивает любую клетку', row: 'Очищает весь ряд', col: 'Очищает весь столбец', shuffle: 'Перемешивает поле' };
-const TOOL_IMG = { hammer: 'hammer', row: 'bow', col: 'firecracker', shuffle: 'shuffle' };
+const TOOL_NAMES = { hammer: 'Молот', row: 'Стрела', col: 'Комета', shuffle: 'Микс' };
+const TOOL_DESC = { hammer: 'Разбивает одну клетку', row: 'Пролетает весь ряд', col: 'Пробивает весь столбец', shuffle: 'Перемешивает фишки' };
+const TOOL_IMG = { hammer: 'hammer', row: 'bow', col: 'comet', shuffle: 'shuffle' };
 
 function offerBuyTool(tool) {
   const price = TOOL_PRICE[tool];
@@ -1102,6 +1290,7 @@ function offerBuyTool(tool) {
     if (save.coins < price) return;
     save.coins -= price; save.tools[tool] += 3; persist();
     sfx.coin(); updateTools(); closeModal();
+    showToast(`${TOOL_NAMES[tool]}: +3`);
   };
   $('#closeBtn').onclick = closeModal;
 }
@@ -1116,28 +1305,11 @@ function updateTools() {
 }
 
 /* ================= Победа / поражение ================= */
-async function winSequence() {
-  busy = true;
-  setTool(null);
-  await wait(0.3);
-  showBanner('Цель выполнена!', true);
-  sfx.win();
-  await wait(1.1);
-  // оставшиеся ходы превращаются в ракеты
-  let guard = 0;
-  while (moves > 0 && guard++ < 60) {
-    const cand = [];
-    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const t = grid[r][c].tile; if (t && !t.special) cand.push(t); }
-    if (!cand.length) break;
-    moves--; hudDirty = true;
-    const t = pickR(cand);
-    t.special = Math.random() < 0.5 ? 'rocketH' : 'rocketV';
-    t.scale = 0.3; tween(t, { scale: 1 }, 0.25, ease.outBack);
-    burst(t.x + 0.5, t.y + 0.5, '#fff', 8, 4, 'star');
-    addScore(100, t.x + 0.5, t.y + 0.5);
-    sfx.create();
-    await wait(0.1);
-  }
+const TOOL_KEYS = ['hammer', 'row', 'col', 'shuffle'];
+const FESTIVAL_COINS = 500;
+
+// Все оставшиеся бонусы на поле срабатывают по очереди
+async function detonateAll() {
   for (let round = 0; round < 8; round++) {
     const queue = [];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -1149,61 +1321,189 @@ async function winSequence() {
     await settle();
     await resolve();
   }
-  await wait(0.4);
-  const stars = score >= level.t3 ? 3 : score >= level.t2 ? 2 : 1;
-  const reward = 20 + stars * 15;
-  const n = level.n;
-  save.stars[n] = Math.max(save.stars[n] || 0, stars);
-  if (save.level === n) save.level = n + 1;
-  save.coins += reward;
-  if (n % 5 === 0) { const k = pickR(['hammer', 'row', 'col', 'shuffle']); save.tools[k]++; }
-  persist();
-  showWin(stars, reward, n % 5 === 0);
 }
 
-function showWin(stars, reward, gift) {
+async function winSequence() {
+  busy = true;
+  setTool(null);
+  saveSession();   // если приложение закроют во время салюта — победа не потеряется
+  await wait(0.3);
+  showBanner('Цель выполнена!', true);
+  sfx.win();
+  await wait(1.1);
+  // оставшиеся ходы превращаются в ракеты
+  let guard = 0;
+  while (moves > 0 && guard++ < 60) {
+    const cand = [];
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const cl = grid[r][c], t = cl.tile; if (t && !t.special && !t.key && !cl.chain) cand.push(t); }
+    if (!cand.length) break;
+    moves--; hudDirty = true;
+    const t = pickR(cand);
+    t.special = Math.random() < 0.5 ? 'rocketH' : 'rocketV';
+    t.scale = 0.3; tween(t, { scale: 1 }, 0.25, ease.outBack);
+    burst(t.x + 0.5, t.y + 0.5, '#fff', 8, 4, 'star');
+    addScore(100, t.x + 0.5, t.y + 0.5);
+    sfx.create();
+    await wait(0.1);
+  }
+  await detonateAll();
+  await wait(0.4);
+
+  const n = level.n;
+  const first = save.level === n;
+  const stars = score >= level.t3 ? 3 : score >= level.t2 ? 2 : 1;
+  const mult = level.royal ? 3 : level.hard ? 2 : 1;
+  const reward = first ? (20 + stars * 15) * mult : 10;
+  const prev = save.stars[n] || 0;
+  if (stars > prev) { save.starsTotal += stars - prev; save.stars[n] = stars; }
+  save.coins += reward;
+  let gift = null;
+  if (first) {
+    save.level = n + 1;
+    if (n % 5 === 0) { gift = pickR(TOOL_KEYS); save.tools[gift]++; }
+    if (level.royal) {
+      // праздник: награда за мир и бонусная игра
+      save.coins += FESTIVAL_COINS;
+      for (const k of TOOL_KEYS) save.tools[k] += 2;
+      for (const k in save.pre) save.pre[k] += 1;
+      save.pendingBonus = n;
+    }
+  }
+  persist();
+  clearSession();
+  prefetchLevels();
+  showWin(stars, reward, gift, first && level.royal ? n : 0);
+}
+
+function countUp(el, to, ms = 700) {
+  const t0 = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - t0) / ms);
+    el.textContent = '+' + Math.round(to * ease.outQuad(k));
+    if (k < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function showWin(stars, reward, gift, festival) {
+  const tag = level.royal ? `<p class="tag royal"><img src="${imgSrc('crown')}" alt=""> Королевский · награда ×3</p>`
+    : level.hard ? `<p class="tag hard"><img src="${imgSrc('fire')}" alt=""> Сложный уровень · награда ×2</p>` : '';
   openModal(`
     <div class="stars"><img src="${imgSrc('star')}" alt=""><img src="${imgSrc('star')}" alt=""><img src="${imgSrc('star')}" alt=""></div>
     <div class="ribbon pink">Уровень пройден!</div>
     <p>Счёт: <b>${score}</b></p>
-    <div class="reward big"><img src="${imgSrc('coin')}" alt="">+${reward}</div>
-    ${gift ? `<p class="gift"><img src="${imgSrc('gift')}" alt=""> Подарок за 5 уровней: +1 инструмент</p>` : ''}
-    <button class="bigbtn" id="nextBtn">Дальше ▶</button>
-    <button class="linkbtn" id="mapBtn">На карту</button>`);
+    ${tag}
+    <div class="reward big"><img src="${imgSrc('coin')}" alt=""><span id="rewardNum">+0</span></div>
+    ${gift ? `<p class="gift"><img src="${imgSrc('gift')}" alt=""> Подарок: <img src="${imgSrc(TOOL_IMG[gift])}" alt=""> ${TOOL_NAMES[gift]} +1</p>` : ''}
+    <button class="bigbtn" id="nextBtn">${festival ? 'Праздник! ▶' : 'Дальше ▶'}</button>
+    ${festival ? '' : '<button class="linkbtn" id="mapBtn">На карту</button>'}`);
   $('#modalCard').classList.add('win');
   const spans = document.querySelectorAll('.stars img');
-  for (let i = 0; i < stars; i++) setTimeout(() => { spans[i].classList.add('lit'); sfx.star(i); vibrate(20); }, 350 + i * 380);
-  $('#nextBtn').onclick = () => { closeModal(); openIntro(save.level); };
-  $('#mapBtn').onclick = () => { closeModal(); showMenu(); };
+  for (let i = 0; i < stars; i++) setTimeout(() => { if (!spans[i].isConnected) return; spans[i].classList.add('lit'); sfx.star(i); vibrate(20); }, 350 + i * 380);
+  setTimeout(() => { const el = $('#rewardNum'); if (el) { countUp(el, reward); sfx.coin(); } }, 300);
+  confetti(stars === 3 ? 140 : 70);
+  $('#nextBtn').onclick = () => { closeModal(); if (festival) showFestival(festival); else openIntro(save.level); };
+  if (!festival) $('#mapBtn').onclick = () => { closeModal(); showMenu(); };
+}
+
+/* ---------- Праздник каждые 100 уровней ---------- */
+function showFestival(n) {
+  const w = worldOf(n);
+  sfx.fanfare(); vibrate([30, 40, 30, 40, 80]);
+  confetti(220);
+  openModal(`
+    <img class="hero-ico trophy" src="${imgSrc('trophy')}" alt="">
+    <div class="ribbon pink">Мир пройден!</div>
+    <p>«${worldName(w)}» позади —<br>это уже <b>${n}</b> уровней!</p>
+    <p class="muted">Кубок № ${w + 1} в вашей коллекции</p>
+    <div class="loot">
+      <div class="reward"><img src="${imgSrc('coin')}" alt="">+${FESTIVAL_COINS}</div>
+      <div class="reward"><img src="${imgSrc('hammer')}" alt=""><img src="${imgSrc('bow')}" alt=""><img src="${imgSrc('comet')}" alt=""><img src="${imgSrc('shuffle')}" alt="">+2</div>
+      <div class="reward"><img src="${icons.rocket}" alt=""><img src="${icons.bomb}" alt=""><img src="${icons.light}" alt="">+1</div>
+    </div>
+    <p>А теперь — «Золотая лихорадка»!</p>
+    <button class="bigbtn gold" id="bonusBtn">Играть бонус!</button>`);
+  $('#modalCard').classList.add('win', 'festival');
+  $('#bonusBtn').onclick = () => { closeModal(); showBonusIntro(n); };
+}
+
+function showBonusIntro(n) {
+  openModal(`
+    <div class="ribbon long">Золотая лихорадка</div>
+    <img class="hero-ico" src="${imgSrc('moneybag')}" alt="">
+    <p>${BONUS_TEXT}</p>
+    <button class="bigbtn gold" id="goBtn">Начать!</button>`);
+  $('#goBtn').onclick = () => { closeModal(); beginLevel(buildBonus(n)); };
+}
+const BONUS_TEXT = 'У вас 15 ходов. Каждая собранная фишка — монета. Проиграть нельзя!';
+const BONUS_CAP = 800;
+
+async function bonusEnd() {
+  busy = true;
+  await wait(0.3);
+  showBanner('Время вышло!', true);
+  sfx.win();
+  await wait(0.9);
+  await detonateAll();
+  await wait(0.4);
+  const won = Math.min(BONUS_CAP, goals[0].left);
+  save.coins += won;
+  save.pendingBonus = 0;
+  persist();
+  clearSession();
+  confetti(160);
+  openModal(`
+    <div class="ribbon pink">Отличный улов!</div>
+    <img class="hero-ico" src="${imgSrc('moneybag')}" alt="">
+    <div class="reward big"><img src="${imgSrc('coin')}" alt=""><span id="rewardNum">+0</span></div>
+    <button class="bigbtn" id="nextBtn">В новый мир ▶</button>`);
+  countUp($('#rewardNum'), won, 1200); sfx.coin();
+  $('#nextBtn').onclick = () => { closeModal(); showNewWorld(); };
+}
+
+function showNewWorld() {
+  const w = worldOf(save.level);
+  showMenu();
+  sfx.fanfare();
+  confetti(120);
+  openModal(`
+    <div class="ribbon">Мир ${w + 1}</div>
+    <img class="hero-ico" src="${imgSrc('castle')}" alt="">
+    <h3 class="world-title">${worldName(w)}</h3>
+    <p class="muted">Впереди 100 новых уровней<br>и новый праздник на уровне ${(w + 1) * WORLD_SIZE}</p>
+    <button class="bigbtn" id="goBtn">Вперёд!</button>`);
+  $('#goBtn').onclick = closeModal;
 }
 
 function goalsHTML(gs) {
-  return gs.filter(g => g.left > 0 || g.left === undefined).map(g => `<div class="goal"><img src="${goalIcon(g)}" alt=""><span>${g.left ?? g.count}</span></div>`).join('');
+  return gs.filter(g => g.type !== 'coin' && (g.left > 0 || g.left === undefined)).map(g => `<div class="goal"><img src="${goalIcon(g)}" alt=""><span>${g.left ?? g.count}</span></div>`).join('');
 }
 
 function showLose() {
   sfx.lose();
   const canBuy = save.coins >= EXTRA_MOVES_PRICE;
   openModal(`
-    <div class="ribbon">Ходы закончились</div>
-    <p>Осталось собрать:</p>
+    <div class="ribbon long">Ходы закончились</div>
+    <p>Осталось совсем немного:</p>
     <div class="intro-goals">${goalsHTML(goals)}</div>
     <button class="bigbtn gold" id="moreBtn" ${canBuy ? '' : 'disabled'}>+5 ходов · <img class="inl" src="${imgSrc('coin')}" alt="">${EXTRA_MOVES_PRICE}</button>
+    <p class="muted">У вас: ${fmt(save.coins)} монет</p>
     <button class="bigbtn alt" id="retryBtn">Заново</button>
     <button class="linkbtn" id="mapBtn">На карту</button>`);
   $('#moreBtn').onclick = () => {
     if (save.coins < EXTRA_MOVES_PRICE) return;
     save.coins -= EXTRA_MOVES_PRICE; moves += 5; persist();
     sfx.coin(); closeModal(); hudDirty = true; busy = false; idleTime = 0;
+    saveSession();
   };
-  $('#retryBtn').onclick = () => { closeModal(); openIntro(level.n); };
-  $('#mapBtn').onclick = () => { closeModal(); showMenu(); };
+  $('#retryBtn').onclick = () => { closeModal(); clearSession(); openIntro(level.n); };
+  $('#mapBtn').onclick = () => { closeModal(); clearSession(); showMenu(); };
 }
 
 /* ================= HUD ================= */
 function goalIcon(g) {
   if (g.type === 'collect') return icons.gem[g.color];
-  return g.type === 'ice' ? icons.ice : icons.crate;
+  return icons[g.type];
 }
 
 function renderGoals() {
@@ -1213,12 +1513,42 @@ function renderGoals() {
 const bumpQueue = new Set();
 function bumpGoal(g) { bumpQueue.add(goals.indexOf(g)); hudDirty = true; }
 
+// Собранная фишка летит к своей цели над полем
+const flyLayer = $('#fly');
+let flying = 0;
+function flyToGoal(src, x, y, g) {
+  if (flying >= 14 || !src || document.hidden || !flyLayer.animate) return;
+  const el = document.querySelector(`#goals .goal[data-i="${goals.indexOf(g)}"] img`);
+  if (!el) return;
+  const b = canvas.getBoundingClientRect(), tr = el.getBoundingClientRect();
+  const size = TS * 0.8;
+  const sx = b.left + x * TS, sy = b.top + y * TS;
+  const dx = tr.left + tr.width / 2 - sx, dy = tr.top + tr.height / 2 - sy;
+  const im = document.createElement('img');
+  im.src = src; im.className = 'flyer'; im.alt = '';
+  im.style.cssText = `width:${size}px;height:${size}px;left:${sx - size / 2}px;top:${sy - size / 2}px`;
+  flyLayer.appendChild(im);
+  flying++;
+  const a = im.animate([
+    { transform: 'translate(0,0) scale(1)', opacity: 1 },
+    { transform: `translate(${dx * 0.25 + rand(-28, 28)}px, ${dy * 0.2 + rand(8, 30)}px) scale(1.25)`, opacity: 1, offset: 0.3 },
+    { transform: `translate(${dx}px, ${dy}px) scale(${Math.max(0.35, tr.width / size * 0.8)})`, opacity: 0.85 },
+  ], { duration: 480 + Math.random() * 180, easing: 'cubic-bezier(.45,0,.55,1)' });
+  const done = () => { if (!im.isConnected) return; im.remove(); flying--; bumpGoal(g); };
+  a.onfinish = done; a.oncancel = done;
+}
+
 let shownScore = 0;
+function setHudTitle() {
+  const badge = level.royal ? `<img src="${imgSrc('crown')}" alt="">` : level.hard ? `<img src="${imgSrc('fire')}" alt="">` : '';
+  $('.hud-level').innerHTML = level.bonus ? `<img src="${imgSrc('moneybag')}" alt="">Золотая лихорадка` : `${badge}Уровень <b>${level.n}</b>`;
+  $('#game').classList.toggle('bonus', !!level.bonus);
+}
 function updateHUD() {
   if (!level) return;
-  $('#hLevel').textContent = level.n;
   $('#hMoves').textContent = moves;
-  $('.hud-moves').classList.toggle('low', moves <= 5 && moves > 0 && state === 'play');
+  $('#hMovesLabel').textContent = plural(moves, 'ход', 'хода', 'ходов');
+  $('.hud-moves').classList.toggle('low', moves <= 5 && moves > 0 && state === 'play' && !level.bonus);
   const max = level.t3 * 1.08;
   $('#barFill').style.width = Math.min(100, score / max * 100) + '%';
   [level.t1, level.t2, level.t3].forEach((t, i) => {
@@ -1228,13 +1558,18 @@ function updateHUD() {
   });
   document.querySelectorAll('#goals .goal').forEach(el => {
     const g = goals[+el.dataset.i];
+    if (!g) return;
     const span = el.querySelector('span');
-    const txt = g.left > 0 ? String(g.left) : '✔';
+    const txt = g.type === 'coin' ? String(g.left) : g.left > 0 ? String(g.left) : '✔';
     if (span.textContent !== txt) span.textContent = txt;
-    el.classList.toggle('done', g.left <= 0);
+    el.classList.toggle('done', g.type !== 'coin' && g.left <= 0);
     if (bumpQueue.has(+el.dataset.i)) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
   });
   bumpQueue.clear();
+}
+function plural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
 }
 
 function tickScore() {
@@ -1258,12 +1593,47 @@ function showBanner(text, gold = false) {
 }
 
 let toastTimer = 0;
-function showToast(text) {
+function showToast(text, ms = 1600) {
   const t = $('#toast');
   t.textContent = text;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 1400);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+/* ---------- Конфетти поверх всего ---------- */
+const confCv = $('#confetti'), confCtx = confCv.getContext('2d');
+const conf = [];
+let confW = 0, confH = 0;
+function confetti(n = 100) {
+  const d = Math.min(window.devicePixelRatio || 1, 2);
+  confW = innerWidth; confH = innerHeight;
+  if (confCv.width !== Math.round(confW * d)) { confCv.width = Math.round(confW * d); confCv.height = Math.round(confH * d); }
+  confCtx.setTransform(d, 0, 0, d, 0, 0);
+  for (let i = 0; i < n && conf.length < 400; i++) {
+    conf.push({
+      x: rand(0, confW), y: rand(-confH * 0.5, -10), vx: rand(-50, 50), vy: rand(140, 360),
+      rot: rand(0, TAU), vr: rand(-8, 8), w: rand(6, 11), h: rand(9, 16), sway: rand(0, TAU),
+      color: pickR(RAINBOW), round: Math.random() < 0.25,
+    });
+  }
+}
+function updateConfetti(dt) {
+  if (!conf.length) return;
+  confCtx.clearRect(0, 0, confW, confH);
+  for (let i = conf.length - 1; i >= 0; i--) {
+    const p = conf[i];
+    p.sway += dt * 3;
+    p.x += (p.vx + Math.sin(p.sway) * 40) * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+    if (p.y > confH + 20) { conf.splice(i, 1); continue; }
+    confCtx.save();
+    confCtx.translate(p.x, p.y); confCtx.rotate(p.rot); confCtx.scale(1, Math.cos(p.sway * 1.7));
+    confCtx.fillStyle = p.color;
+    if (p.round) { confCtx.beginPath(); confCtx.arc(0, 0, p.w / 2, 0, TAU); confCtx.fill(); }
+    else confCtx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    confCtx.restore();
+  }
+  if (!conf.length) confCtx.clearRect(0, 0, confW, confH);
 }
 
 /* ================= Подсказка ================= */
@@ -1286,10 +1656,12 @@ canvas.addEventListener('pointerdown', e => {
   if (state !== 'play') return;
   const { r, c } = cellFromEvent(e);
   if (!inB(r, c)) return;
+  if (activeTool) toolHover = { r, c };
   drag = { r, c, x: e.clientX, y: e.clientY, moved: false, id: e.pointerId };
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
 });
 canvas.addEventListener('pointermove', e => {
+  if (activeTool && drag && drag.id === e.pointerId) { toolHover = cellFromEvent(e); return; }   // инструмент: ведём подсветку за пальцем
   if (!drag || drag.moved || drag.id !== e.pointerId) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.hypot(dx, dy) < TS * 0.32) return;
@@ -1302,6 +1674,12 @@ canvas.addEventListener('pointermove', e => {
 });
 const endDrag = e => {
   if (!drag || drag.id !== e.pointerId) return;
+  if (activeTool) {
+    const h = toolHover || drag;
+    drag = null; toolHover = null;
+    if (e.type === 'pointerup' && inB(h.r, h.c)) onTap(h.r, h.c);
+    return;
+  }
   if (!drag.moved && e.type === 'pointerup') onTap(drag.r, drag.c);
   drag = null;
 };
@@ -1336,18 +1714,36 @@ function openModal(html) {
 }
 function closeModal() { $('#modal').classList.add('hidden'); }
 
+// Оттенок фона меняется с каждым миром
+function applyTheme(w) {
+  const [h, s, b] = worldTheme(w);
+  document.documentElement.style.setProperty('--bg-filter', h || s !== 1 || b !== 1 ? `hue-rotate(${h}deg) saturate(${s}) brightness(${b})` : 'none');
+}
+
 function showMenu() {
   state = 'menu';
   document.body.classList.remove('in-game');
   closeModal();
   $('#game').classList.add('hidden');
   $('#menu').classList.remove('hidden');
-  $('#mCoins').textContent = save.coins;
-  $('#mStars').textContent = Object.values(save.stars).reduce((a, b) => a + b, 0);
-  $('#playLvl').textContent = 'Уровень ' + save.level;
+  $('#mCoins').textContent = fmt(save.coins);
+  $('#mStars').textContent = fmt(save.starsTotal);
+  const w = worldOf(save.level);
+  applyTheme(w);
+  const inWorld = (save.level - 1) % WORLD_SIZE;
+  $('#worldName').textContent = `Мир ${w + 1} · ${worldName(w)}`;
+  $('#worldFill').style.width = Math.max(3, inWorld / WORLD_SIZE * 100) + '%';
+  const left = WORLD_SIZE - inWorld;
+  $('#worldLeft').textContent = save.pendingBonus ? 'Праздник!' : `до праздника: ${left} ур.`;
+  $('#worldCups').textContent = w;
+  $('#worldCupsBox').classList.toggle('hidden', w === 0);
+  const pb = $('#playBtn');
+  pb.classList.toggle('gold', !!save.pendingBonus);
+  pb.textContent = save.pendingBonus ? 'Золотая лихорадка!' : 'Играть · Уровень ' + save.level;
   updateSoundBtn();
   renderMap();
   prefetchLevels();
+  setTimeout(checkDaily, 700);
 }
 
 function renderMap() {
@@ -1359,13 +1755,19 @@ function renderMap() {
     const cls = n < cur ? 'done' : n === cur ? 'current' : 'locked';
     const st = save.stars[n] || 0;
     const x = Math.round(Math.sin(n * 0.8) * 90);
-    html += `<button class="node ${cls}" data-n="${n}" style="--x:${x}px"><span>${n}</span>${n < cur ? `<div class="nstars">${[0, 1, 2].map(i => `<img src="${imgSrc('star')}" class="${i < st ? '' : 'off'}" alt="">`).join('')}</div>` : ''}</button>`;
+    const kind = n % WORLD_SIZE === 0 ? 'royal' : (n % 10 === 0 && n >= 20 ? 'hard' : '');
+    const len = String(n).length;
+    html += `<button class="node ${cls} ${kind} ${len >= 5 ? 'd5' : len === 4 ? 'd4' : ''}" data-n="${n}" style="--x:${x}px"><span>${n}</span>${n < cur ? `<div class="nstars">${[0, 1, 2].map(i => `<img src="${imgSrc('star')}" class="${i < st ? '' : 'off'}" alt="">`).join('')}</div>` : ''}</button>`;
   }
   html += '</div>';
   map.innerHTML = html;
   map.querySelectorAll('.node').forEach(b => {
     const n = +b.dataset.n;
-    b.onclick = () => { unlock(); if (n <= cur) openIntro(n); else { sfx.invalid(); showToast('Сначала пройдите уровень ' + cur); } };
+    b.onclick = () => {
+      unlock();
+      if (save.pendingBonus) { showBonusIntro(save.pendingBonus); return; }
+      if (n <= cur) openIntro(n); else { sfx.invalid(); showToast('Сначала пройдите уровень ' + cur); }
+    };
   });
   const center = () => {
     const c = map.querySelector('.current');
@@ -1376,23 +1778,40 @@ function renderMap() {
   if (document.fonts) document.fonts.ready.then(center);
 }
 
+// Короткие объяснения: показываются, когда препятствие встречается впервые
+const TIPS = {
+  ice: ['Лёд', 'Собирайте фишки, которые стоят на льду, — лёд под ними треснет.'],
+  crate: ['Ящики', 'Собирайте фишки рядом с ящиком, чтобы его сломать. Крепким ящикам нужно несколько ударов.'],
+  chain: ['Цепи', 'Фишку в цепях нельзя двигать. Соберите ряд вместе с ней — и цепь разорвётся.'],
+  key: ['Ключи', 'Опустите ключ до самой нижней клетки столбца, убирая фишки под ним.'],
+};
+
+let introToken = 0;
 async function openIntro(n) {
   unlock();
   sfx.click();
+  const token = ++introToken;
   if (!hasCalibration(n)) {
     openModal(`<div class="ribbon">Уровень ${n}</div><p class="loading">Готовим уровень…</p>`);
     await Promise.race([ensureCalibrated(n), new Promise(r => setTimeout(r, 8000))]);
+    if (token !== introToken) return;
   }
   prefetchLevels();
   const lv = generateLevel(n);
   const chosen = { rocket: false, bomb: false, light: false };
   const goalChips = lv.goals.map(g => `<div class="goal"><img src="${goalIcon(g)}" alt=""><span>${g.count}</span></div>`).join('');
+  const tag = lv.royal ? `<p class="tag royal"><img src="${imgSrc('crown')}" alt=""> Королевский уровень · впереди праздник!</p>`
+    : lv.hard ? `<p class="tag hard"><img src="${imgSrc('fire')}" alt=""> Сложный уровень · награда ×2</p>` : '';
+  const tips = lv.goals.filter(g => TIPS[g.type] && !save.seen[g.type]).map(g =>
+    `<div class="tip"><img src="${goalIcon(g)}" alt=""><div><b>Новое: ${TIPS[g.type][0]}</b>${TIPS[g.type][1]}</div></div>`).join('');
   openModal(`
     <div class="ribbon">Уровень ${n}</div>
     <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
+    ${tag}
     <h3>Цели</h3>
     <div class="intro-goals">${goalChips}</div>
     <p class="muted">Ходов: <b>${lv.moves}</b></p>
+    ${tips}
     <h3>Стартовые бонусы</h3>
     <div class="pre">
       ${['rocket', 'bomb', 'light'].map(k => `<button class="prebtn ${save.pre[k] > 0 ? '' : 'empty'}" data-k="${k}"><img src="${icons[k]}" alt=""><span class="cnt">${save.pre[k] > 0 ? save.pre[k] : '+'}</span></button>`).join('')}
@@ -1406,8 +1825,9 @@ async function openIntro(n) {
         if (save.coins >= PRE_PRICE[k]) {
           save.coins -= PRE_PRICE[k]; save.pre[k]++; persist(); sfx.coin();
           b.classList.remove('empty'); b.querySelector('.cnt').textContent = save.pre[k];
-          $('#mCoins').textContent = save.coins;
-        } else { sfx.invalid(); showToast('Не хватает монет'); return; }
+          $('#mCoins').textContent = fmt(save.coins);
+          showToast(`Куплено за ${PRE_PRICE[k]} монет`);
+        } else { sfx.invalid(); showToast(`Нужно ${PRE_PRICE[k]} монет`); return; }
       }
       chosen[k] = !chosen[k];
       b.classList.toggle('on', chosen[k]);
@@ -1416,37 +1836,60 @@ async function openIntro(n) {
   });
   $('#goBtn').onclick = () => {
     for (const k in chosen) if (chosen[k]) save.pre[k]--;
+    for (const g of lv.goals) if (TIPS[g.type]) save.seen[g.type] = 1;
     persist();
     closeModal();
-    startLevel(n, chosen);
+    beginLevel(lv, chosen);
   };
-  $('#closeBtn').onclick = $('#xBtn').onclick = () => { closeModal(); if (state !== 'play') showMenu(); };
+  $('#closeBtn').onclick = $('#xBtn').onclick = () => { closeModal(); if (state !== 'play') showMenu(); else if (busy && (goalsDone() || moves <= 0)) { clearSession(); showMenu(); } };
 }
 
-async function startLevel(n, chosen = {}) {
-  level = generateLevel(n);
-  moves = level.moves;
-  score = 0; shownScore = 0;
-  goals = level.goals.map(g => ({ ...g, left: g.count }));
+const startLevel = (n, chosen = {}) => beginLevel(generateLevel(n), chosen);
+
+// Запускает уровень. snap — сохранённое состояние незаконченного уровня (тогда поле восстанавливается как было)
+async function beginLevel(lv, chosen = {}, snap = null) {
+  level = lv;
+  moves = snap ? snap.moves : level.moves;
+  score = snap ? snap.score : 0; shownScore = score;
+  goals = snap ? snap.goals.map(g => ({ ...g })) : level.goals.map(g => ({ ...g, left: level.bonus ? 0 : g.count }));
   grid = [];
   for (let r = 0; r < ROWS; r++) {
     const row = [];
-    for (let c = 0; c < COLS; c++) row.push({ p: level.mask[r][c], ice: level.ice[r][c], crate: level.crates[r][c], tile: null });
+    for (let c = 0; c < COLS; c++) {
+      if (snap) {
+        const [p, ice, crate, chain, tl] = snap.cells[r][c];
+        let tile = null;
+        if (tl) { tile = tl[2] ? newKey() : newTile(tl[0], tl[1] || null); tile.x = c; tile.y = r; }
+        row.push({ p: !!p, ice, crate, chain, tile });
+      } else row.push({ p: level.mask[r][c], ice: level.ice[r][c], crate: level.crates[r][c], chain: level.chains[r][c], tile: null });
+    }
     grid.push(row);
   }
-  fillBoard();
-  dying.length = 0; particles.length = 0; fx.length = 0;
+  computeExits();
+  if (!snap) fillBoard();
+  dying.length = 0; particles.length = 0; fx.length = 0; propReserved.clear();
   selected = null; hintMove = null; activeTool = null; setTool(null);
   state = 'play';
   busy = true;
   document.body.classList.add('in-game');
+  applyTheme(worldOf(level.bonus ? level.n + 1 : level.n));
   $('#menu').classList.add('hidden');
   $('#game').classList.remove('hidden');
-  $('#hScore').textContent = '0';
+  $('#hScore').textContent = String(score);
+  setHudTitle();
   renderGoals();
   updateTools();
   resize();
   hudDirty = true;
+
+  if (snap) {
+    // продолжаем с того же места
+    if (goalsDone()) { await winSequence(); return; }
+    if (moves <= 0) { if (level.bonus) await bonusEnd(); else showLose(); return; }
+    showToast('Продолжаем уровень');
+    busy = false; idleTime = 0;
+    return;
+  }
 
   // эффектное появление
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -1455,12 +1898,12 @@ async function startLevel(n, chosen = {}) {
     t.y = r - ROWS - 1; t.scale = 1;
     tween(t, { y: r }, 0.45 + r * 0.03 + Math.random() * 0.1, ease.outQuad);
   }
-  showBanner('Уровень ' + n);
+  showBanner(level.bonus ? 'Собирай монеты!' : level.royal ? 'Королевский уровень!' : level.hard ? 'Сложный уровень!' : 'Уровень ' + level.n, !!(level.bonus || level.royal));
   await wait(0.9);
 
   const placeSpecial = sp => {
     const cand = [];
-    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const t = grid[r][c].tile; if (t && !t.special) cand.push(t); }
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const cl = grid[r][c], t = cl.tile; if (t && !t.special && !t.key && !cl.chain) cand.push(t); }
     if (!cand.length) return;
     const t = pickR(cand);
     t.special = sp;
@@ -1473,9 +1916,97 @@ async function startLevel(n, chosen = {}) {
   if (chosen.rocket) { placeSpecial(Math.random() < 0.5 ? 'rocketH' : 'rocketV'); await wait(0.25); }
   if (chosen.bomb) { placeSpecial('bomb'); await wait(0.25); }
   if (chosen.light) { placeSpecial('light'); await wait(0.25); }
+  if (!findMove()) await shuffleBoard(true);
   busy = false;
   idleTime = 0;
+  saveSession();
 }
+
+/* ---------- Незаконченный уровень переживает закрытие приложения ---------- */
+const SESSION_KEY = 'gemburst-session-v1';
+function saveSession() {
+  if (state !== 'play' || !level) return;
+  try {
+    const cells = grid.map(row => row.map(cl => [cl.p ? 1 : 0, cl.ice, cl.crate, cl.chain, cl.tile ? [cl.tile.color, cl.tile.special, cl.tile.key ? 1 : 0] : null]));
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      gen: GEN_VERSION, n: level.n, bonus: !!level.bonus, colors: level.colors, lm: level.moves,
+      moves, score, goals: goals.map(g => ({ type: g.type, color: g.color, count: g.count, left: g.left })), cells,
+    }));
+  } catch (e) { /* quota */ }
+}
+function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* empty */ } }
+function loadSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+    if (s && s.gen === GEN_VERSION && Array.isArray(s.cells) && s.cells.length === ROWS && s.cells[0].length === COLS && Array.isArray(s.goals) && s.goals.length) return s;
+  } catch (e) { /* empty */ }
+  return null;
+}
+function resumeSession(s) {
+  let lv;
+  if (s.bonus) lv = buildBonus(s.n);
+  else {
+    lv = generateLevel(s.n);
+    lv.colors = s.colors || lv.colors;
+    const m = s.lm || lv.moves;
+    lv.moves = m; lv.t1 = m * 55; lv.t2 = m * 125; lv.t3 = m * 200;
+  }
+  return beginLevel(lv, {}, s);
+}
+
+/* ---------- Справка ---------- */
+function showHelp() {
+  sfx.click();
+  const row = (img, title, text) => `<div class="tip"><img src="${img}" alt=""><div><b>${title}</b>${text}</div></div>`;
+  const back = state === 'play' ? showPause : closeModal;
+  openModal(`
+    <div class="ribbon">Как играть</div>
+    <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
+    <p class="muted">Меняйте соседние фишки местами, чтобы собрать 3 и больше в ряд.</p>
+    <div class="help">
+      ${row(icons.rocket, '4 в ряд — Ракета', 'Очищает ряд или столбец.')}
+      ${row(imgSrc('heli'), 'Квадрат 2×2 — Вертолёт', 'Сам летит к цели уровня.')}
+      ${row(icons.bomb, 'Буква Г или Т — Бомба', 'Взрывает всё вокруг.')}
+      ${row(icons.light, '5 в ряд — Молния', 'Убирает все фишки одного цвета.')}
+      ${row(imgSrc('party'), 'Комбо', 'Поменяйте два бонуса местами — эффект будет намного сильнее!')}
+      ${row(imgSrc('hammer'), 'Молот', 'Разбивает одну клетку. Ход не тратится.')}
+      ${row(imgSrc('bow'), 'Стрела', 'Пролетает весь ряд. Ход не тратится.')}
+      ${row(imgSrc('comet'), 'Комета', 'Пробивает весь столбец. Ход не тратится.')}
+      ${row(imgSrc('shuffle'), 'Микс', 'Перемешивает фишки на поле.')}
+      ${row(imgSrc('trophy'), 'Праздник', 'Каждые 100 уровней — кубок, подарки и бонусная игра.')}
+    </div>
+    <button class="bigbtn" id="okBtn">Понятно</button>`);
+  $('#okBtn').onclick = $('#xBtn').onclick = back;
+}
+
+/* ---------- Ежедневный подарок ---------- */
+const DAILY = [{ coins: 50 }, { coins: 75 }, { coins: 100, tool: 'hammer' }, { coins: 125 }, { coins: 150, pre: 'rocket' }, { coins: 200, tool: 'row' }, { coins: 300, tool: 'col', pre: 'bomb' }];
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+function checkDaily() {
+  if (save.level < 3 || save.daily.day === todayStr() || state !== 'menu' || !$('#modal').classList.contains('hidden')) return;
+  const idx = save.daily.streak % DAILY.length;
+  const gift = DAILY[idx];
+  const cell = (d, i) => `<div class="day ${i < idx ? 'past' : i === idx ? 'now' : ''}"><small>День ${i + 1}</small><img src="${imgSrc(i === DAILY.length - 1 ? 'gift' : 'coin')}" alt=""><b>${d.coins}</b></div>`;
+  const extra = [gift.tool && `<img src="${imgSrc(TOOL_IMG[gift.tool])}" alt="">${TOOL_NAMES[gift.tool]} +1`, gift.pre && `<img src="${icons[gift.pre]}" alt="">${PRE_NAMES[gift.pre]} +1`].filter(Boolean);
+  openModal(`
+    <div class="ribbon">Подарок дня</div>
+    <div class="days">${DAILY.map(cell).join('')}</div>
+    <div class="reward big"><img src="${imgSrc('coin')}" alt="">+${gift.coins}</div>
+    ${extra.map(x => `<p class="gift">${x}</p>`).join('')}
+    <button class="bigbtn gold" id="takeBtn">Забрать!</button>`);
+  $('#takeBtn').onclick = () => {
+    unlock();
+    save.coins += gift.coins;
+    if (gift.tool) save.tools[gift.tool]++;
+    if (gift.pre) save.pre[gift.pre]++;
+    save.daily = { day: todayStr(), streak: save.daily.streak + 1 };
+    persist();
+    sfx.coin(); sfx.star(1); confetti(60);
+    closeModal();
+    $('#mCoins').textContent = fmt(save.coins);
+  };
+}
+const PRE_NAMES = { rocket: 'Ракета', bomb: 'Бомба', light: 'Молния' };
 
 function showPause() {
   sfx.click();
@@ -1484,14 +2015,16 @@ function showPause() {
     <div class="intro-goals">${goalsHTML(goals)}</div>
     <div class="menu-list">
       <button class="bigbtn" id="resumeBtn">Продолжить</button>
-      <button class="bigbtn alt" id="restartBtn">Заново</button>
+      ${level.bonus ? '' : '<button class="bigbtn alt" id="restartBtn">Заново</button>'}
       <button class="bigbtn gold" id="sndBtn">${save.sound ? 'Звук: включён' : 'Звук: выключен'}</button>
     </div>
+    <button class="linkbtn" id="helpBtn2">Как играть</button>
     <button class="linkbtn" id="mapBtn">Выйти на карту</button>`);
   $('#resumeBtn').onclick = closeModal;
-  $('#restartBtn').onclick = () => { closeModal(); openIntro(level.n); };
+  if (!level.bonus) $('#restartBtn').onclick = () => { closeModal(); openIntro(level.n); };
   $('#sndBtn').onclick = () => { toggleSound(); $('#sndBtn').textContent = save.sound ? 'Звук: включён' : 'Звук: выключен'; };
-  $('#mapBtn').onclick = () => { closeModal(); showMenu(); };
+  $('#helpBtn2').onclick = showHelp;
+  $('#mapBtn').onclick = () => { closeModal(); clearSession(); showMenu(); };
 }
 
 function toggleSound() {
@@ -1501,39 +2034,61 @@ function toggleSound() {
   updateSoundBtn();
   unlock(); sfx.click();
 }
-function updateSoundBtn() { $('#soundBtn').classList.toggle('off', !save.sound); }
+function updateSoundBtn() {
+  const b = $('#soundBtn');
+  b.classList.toggle('off', !save.sound);
+  b.querySelector('img').src = imgSrc(save.sound ? 'speaker' : 'mute');
+}
 
-$('#pauseBtn').onclick = () => { if (state === 'play') showPause(); };
+$('#pauseBtn').onclick = () => { if (state === 'play' && $('#modal').classList.contains('hidden')) showPause(); };
 $('#soundBtn').onclick = toggleSound;
-$('#playBtn').onclick = () => openIntro(save.level);
+$('#helpBtn').onclick = () => { unlock(); showHelp(); };
+$('#playBtn').onclick = () => { unlock(); if (save.pendingBonus) showBonusIntro(save.pendingBonus); else openIntro(save.level); };
 $('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') unlock(); });
 
 /* ================= Главный цикл ================= */
-let last = performance.now();
+let last = performance.now(), stuck = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   time += dt;
   updateTweens(dt);
+  updateConfetti(dt);
   if (state === 'play') {
     updateFx(dt);
     updateHint(dt);
     render();
     if (hudDirty) { updateHUD(); hudDirty = false; }
     tickScore();
+    // страховка: если ход «завис» (нет ни анимаций, ни таймеров, ни окна), возвращаем управление
+    if (busy && !tweens.length && !timers.length && $('#modal').classList.contains('hidden')) {
+      stuck += dt;
+      if (stuck > 2.5) { stuck = 0; console.warn('ход завис — восстанавливаем поле'); recoverBoard(); busy = false; turn(async () => { await settle(); await resolve(); }); }
+    } else stuck = 0;
   }
   requestAnimationFrame(frame);
 }
 
-await loadImages([...PIECES, 'rocket', 'bomb', 'heli', 'bolt', 'package', 'coin', 'star']);
+// Сохраняемся, когда приложение сворачивают
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { persist(); if (state === 'play' && !busy) saveSession(); }
+  else { last = performance.now(); unlock(); }
+});
+window.addEventListener('pagehide', persist);
+
+await loadImages([...PIECES, 'rocket', 'bomb', 'heli', 'bolt', 'package', 'coin', 'star', 'hammer', 'comet', 'key', 'chains', 'lock']);
 initSky(document.getElementById('sky'));
 buildIcons();
 showMenu();
 document.body.classList.add('ready');
 requestAnimationFrame(frame);
+{
+  const s = loadSession();
+  if (s) resumeSession(s).catch(e => { console.error(e); clearSession(); showMenu(); });
+}
 
 // для отладки в консоли
-window.__game = { get grid() { return grid; }, get goals() { return goals; }, save, startLevel, findMove };
+window.__game = { get grid() { return grid; }, get goals() { return goals; }, get level() { return level; }, get busy() { return busy; }, get moves() { return moves; }, set moves(v) { moves = v; hudDirty = true; }, save, persist, startLevel, beginLevel, buildBonus, findMove, trySwap, onTap, showMenu, showFestival, confetti };
 
 /* ================= PWA ================= */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {

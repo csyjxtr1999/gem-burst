@@ -76,6 +76,12 @@ export const sfx = {
   lose() { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.4, 'triangle', 0.2, null, i * 0.2)); },
   star(i) { tone(880 * Math.pow(1.26, i), 0.35, 'triangle', 0.25); tone(1760 * Math.pow(1.26, i), 0.2, 'sine', 0.08, null, 0.05); },
   coin() { tone(1320, 0.07, 'square', 0.07); tone(1760, 0.12, 'square', 0.07, null, 0.06); },
+  land() { if (throttle('land', 90)) return; tone(150, 0.05, 'sine', 0.06, 90); },
+  chain() { if (throttle('chain', 50)) return; tone(1500, 0.06, 'square', 0.05, 2400); tone(900, 0.1, 'triangle', 0.1, 500, 0.03); noise(0.1, 0.1, 5000, 2500, 'highpass'); },
+  key() { [988, 1319, 1976].forEach((f, i) => tone(f, 0.22, 'triangle', 0.18, null, i * 0.07)); },
+  arrow() { noise(0.3, 0.2, 1200, 5000, 'bandpass'); tone(700, 0.25, 'sine', 0.06, 1400); },
+  comet() { noise(0.55, 0.25, 5000, 400, 'bandpass'); tone(1400, 0.5, 'sawtooth', 0.04, 120); },
+  fanfare() { [523, 523, 523, 698, 880, 784, 1047].forEach((f, i) => tone(f, i > 3 ? 0.4 : 0.16, 'triangle', 0.22, null, [0, 0.14, 0.28, 0.42, 0.6, 0.78, 0.96][i])); },
 };
 
 export function vibrate(ms) {

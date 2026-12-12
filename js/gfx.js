@@ -363,3 +363,81 @@ export function drawCrate(c, x, y, S, layers) {
   }
   c.restore();
 }
+
+// Цепи поверх фишки: две цепи крест-накрест и замок
+export function drawChain(c, x, y, S) {
+  c.save();
+  c.translate(x + S / 2, y + S / 2);
+  c.fillStyle = 'rgba(20,10,60,0.12)';
+  roundRectPath(c, -S * 0.46, -S * 0.46, S * 0.92, S * 0.92, S * 0.16); c.fill();
+  c.lineCap = 'round';
+  for (const a of [Math.PI / 4, -Math.PI / 4]) {
+    c.save(); c.rotate(a);
+    const n = 5, len = S * 1.12, step = len / n;
+    for (let i = 0; i < n; i++) {
+      const cx = -len / 2 + step * (i + 0.5);
+      // звенья через одно: «плашмя» и «ребром»
+      if (i % 2 === 0) {
+        c.lineWidth = S * 0.075; c.strokeStyle = '#4a5363';
+        c.beginPath(); c.ellipse(cx, 0, step * 0.62, S * 0.075, 0, 0, TAU); c.stroke();
+        c.lineWidth = S * 0.04; c.strokeStyle = '#dfe6f0';
+        c.beginPath(); c.ellipse(cx, 0, step * 0.62, S * 0.075, 0, 0, TAU); c.stroke();
+      } else {
+        c.lineWidth = S * 0.09; c.strokeStyle = '#4a5363';
+        c.beginPath(); c.moveTo(cx - step * 0.4, 0); c.lineTo(cx + step * 0.4, 0); c.stroke();
+        c.lineWidth = S * 0.05; c.strokeStyle = '#aab4c4';
+        c.beginPath(); c.moveTo(cx - step * 0.4, 0); c.lineTo(cx + step * 0.4, 0); c.stroke();
+      }
+    }
+    c.restore();
+  }
+  if (IMG.lock) {
+    c.shadowColor = 'rgba(20,0,50,0.5)'; c.shadowBlur = S * 0.05; c.shadowOffsetY = S * 0.03;
+    c.drawImage(IMG.lock, -S * 0.21, -S * 0.21, S * 0.42, S * 0.42);
+  }
+  c.restore();
+}
+
+// Ключ (в центре 0,0): его нужно опустить до нижней клетки
+export function drawKey(c, S, time, id = 0) {
+  const pulse = 0.5 + 0.5 * Math.sin(time * 4 + id);
+  const g = c.createRadialGradient(0, 0, 0, 0, 0, S * 0.5);
+  g.addColorStop(0, 'rgba(255,250,200,0.95)'); g.addColorStop(0.5, 'rgba(255,214,60,0.55)'); g.addColorStop(1, 'rgba(255,214,60,0)');
+  c.fillStyle = g;
+  c.beginPath(); c.arc(0, 0, S * (0.45 + pulse * 0.04), 0, TAU); c.fill();
+  if (IMG.key) {
+    c.save(); c.rotate(Math.sin(time * 2.5 + id) * 0.12);
+    c.shadowColor = 'rgba(60,20,0,0.45)'; c.shadowBlur = S * 0.05; c.shadowOffsetY = S * 0.04;
+    c.drawImage(IMG.key, -S * 0.4, -S * 0.4, S * 0.8, S * 0.8);
+    c.restore();
+  } else {
+    c.fillStyle = '#ffc72c'; c.strokeStyle = '#8a5a00'; c.lineWidth = S * 0.04;
+    c.beginPath(); c.arc(0, -S * 0.15, S * 0.16, 0, TAU); c.fill(); c.stroke();
+    c.fillRect(-S * 0.04, 0, S * 0.08, S * 0.32);
+  }
+}
+
+// Стрела, летящая вправо (в центре 0,0)
+export function drawArrow(c, S) {
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  // светящийся след
+  const g = c.createLinearGradient(-S * 2.2, 0, 0, 0);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(255,245,170,0.85)');
+  c.strokeStyle = g; c.lineWidth = S * 0.2;
+  c.beginPath(); c.moveTo(-S * 2.2, 0); c.lineTo(-S * 0.2, 0); c.stroke();
+  // древко
+  c.strokeStyle = '#5a2e08'; c.lineWidth = S * 0.12;
+  c.beginPath(); c.moveTo(-S * 0.7, 0); c.lineTo(S * 0.35, 0); c.stroke();
+  c.strokeStyle = '#c98a4a'; c.lineWidth = S * 0.07;
+  c.beginPath(); c.moveTo(-S * 0.7, 0); c.lineTo(S * 0.35, 0); c.stroke();
+  // оперение
+  c.fillStyle = '#ff4f7b'; c.strokeStyle = '#8f1438'; c.lineWidth = S * 0.025;
+  for (const d of [-1, 1]) {
+    c.beginPath(); c.moveTo(-S * 0.42, 0); c.lineTo(-S * 0.62, d * S * 0.2); c.lineTo(-S * 0.82, d * S * 0.2); c.lineTo(-S * 0.66, 0); c.closePath();
+    c.fill(); c.stroke();
+  }
+  // наконечник
+  c.fillStyle = '#e8eef7'; c.strokeStyle = '#4a5363'; c.lineWidth = S * 0.035;
+  c.beginPath(); c.moveTo(S * 0.72, 0); c.lineTo(S * 0.3, -S * 0.2); c.lineTo(S * 0.38, 0); c.lineTo(S * 0.3, S * 0.2); c.closePath();
+  c.fill(); c.stroke();
+}
