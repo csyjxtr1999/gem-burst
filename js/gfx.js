@@ -1,0 +1,365 @@
+// Отрисовка самоцветов, бонусов и препятствий (всё процедурно, без картинок)
+export const COLORS = [
+  { base: '#ff2e55', light: '#ffb3c0', dark: '#9e0022' }, // красное сердце
+  { base: '#ff8a1f', light: '#ffd9a8', dark: '#a84300' }, // оранжевый кубик
+  { base: '#ffd60a', light: '#fff7b8', dark: '#a87d00' }, // жёлтая звезда
+  { base: '#22e06a', light: '#b8ffd0', dark: '#08803a' }, // зелёный шестигранник
+  { base: '#2b8cff', light: '#b3d8ff', dark: '#0a3d9e' }, // синий кристалл
+  { base: '#b44dff', light: '#e8c4ff', dark: '#5b0d9e' }, // фиолетовая сфера
+];
+export const RAINBOW = ['#ff2e55', '#ff8a1f', '#ffd60a', '#22e06a', '#2b8cff', '#b44dff', '#ff2e55'];
+
+const TAU = Math.PI * 2;
+
+// 3D-иконки Microsoft Fluent Emoji (MIT), лежат в assets/emoji
+export const PIECES = ['heart', 'tangerine', 'star', 'clover', 'gem', 'grapes'];
+export const IMG = {};
+export const imgSrc = name => `assets/emoji/${name}.png`;
+export function loadImages(names) {
+  return Promise.all(names.map(n => new Promise(res => {
+    const im = new Image();
+    im.onload = () => { IMG[n] = im; res(); };
+    im.onerror = () => res();
+    im.src = imgSrc(n);
+  })));
+}
+
+export function roundRectPath(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+const SHAPES = [
+  (c, r) => { // heart
+    c.beginPath();
+    c.moveTo(0, r * 0.9);
+    c.bezierCurveTo(-r * 1.45, -r * 0.05, -r * 0.8, -r * 1.15, 0, -r * 0.5);
+    c.bezierCurveTo(r * 0.8, -r * 1.15, r * 1.45, -r * 0.05, 0, r * 0.9);
+    c.closePath();
+  },
+  (c, r) => { const s = r * 0.8; roundRectPath(c, -s, -s, 2 * s, 2 * s, r * 0.32); }, // rounded cube
+  (c, r) => { // star
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5;
+      const rr = i % 2 ? r * 0.52 : r * 1.05;
+      c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr + r * 0.08);
+    }
+    c.closePath();
+  },
+  (c, r) => { // hexagon
+    c.beginPath();
+    for (let i = 0; i < 6; i++) { const a = -Math.PI / 2 + i * TAU / 6; c.lineTo(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95); }
+    c.closePath();
+  },
+  (c, r) => { // crystal
+    c.beginPath();
+    c.moveTo(-r * 0.5, -r * 0.8); c.lineTo(r * 0.5, -r * 0.8); c.lineTo(r * 0.92, -r * 0.2);
+    c.lineTo(0, r * 0.98); c.lineTo(-r * 0.92, -r * 0.2);
+    c.closePath();
+  },
+  (c, r) => { c.beginPath(); c.arc(0, 0, r * 0.86, 0, TAU); }, // orb
+];
+
+function makeGemSpriteFallback(i, size) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  const col = COLORS[i];
+  const r = size * 0.4;
+  const shape = SHAPES[i];
+  c.translate(size / 2, size / 2);
+  c.lineJoin = 'round';
+
+  // shadow
+  c.save(); c.translate(0, size * 0.045); shape(c, r); c.fillStyle = 'rgba(0,0,0,0.28)'; c.fill(); c.restore();
+
+  // body
+  shape(c, r);
+  const g = c.createRadialGradient(-r * 0.3, -r * 0.45, r * 0.05, 0, 0, r * 1.25);
+  g.addColorStop(0, col.light); g.addColorStop(0.42, col.base); g.addColorStop(1, col.dark);
+  c.fillStyle = g; c.fill();
+  c.lineWidth = size * 0.04; c.strokeStyle = col.dark; c.stroke();
+
+  // facets / gloss
+  c.save(); shape(c, r); c.clip();
+  if (i === 4) { // crystal facets
+    c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = size * 0.02;
+    c.beginPath(); c.moveTo(-r * 0.92, -r * 0.2); c.lineTo(r * 0.92, -r * 0.2);
+    c.moveTo(-r * 0.25, -r * 0.8); c.lineTo(-r * 0.4, -r * 0.2); c.lineTo(0, r * 0.98);
+    c.moveTo(r * 0.25, -r * 0.8); c.lineTo(r * 0.4, -r * 0.2); c.lineTo(0, r * 0.98); c.stroke();
+  }
+  const inner = c.createRadialGradient(0, r * 0.5, 0, 0, r * 0.5, r);
+  inner.addColorStop(0, 'rgba(255,255,255,0.25)'); inner.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = inner; c.fillRect(-r * 1.5, -r * 1.5, r * 3, r * 3);
+  c.beginPath(); c.ellipse(-r * 0.28, -r * 0.42, r * 0.48, r * 0.24, -0.55, 0, TAU);
+  c.fillStyle = 'rgba(255,255,255,0.65)'; c.fill();
+  c.beginPath(); c.arc(r * 0.38, r * 0.3, r * 0.1, 0, TAU);
+  c.fillStyle = 'rgba(255,255,255,0.35)'; c.fill();
+  c.restore();
+  return cv;
+}
+
+function sparkle(c, x, y, r, color) {
+  c.save(); c.translate(x, y);
+  c.beginPath();
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; const rr = i % 2 ? r * 0.35 : r; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  c.closePath(); c.fillStyle = color; c.fill();
+  c.restore();
+}
+
+// Рисует бонус в центре (0,0) размером S
+function drawSpecialFallback(c, t, S, time, sprites) {
+  const col = COLORS[t.color] || COLORS[4];
+  c.lineJoin = 'round';
+  switch (t.special) {
+    case 'rocketH':
+    case 'rocketV': {
+      c.save();
+      if (t.special === 'rocketV') c.rotate(Math.PI / 2);
+      const pulse = 0.5 + 0.5 * Math.sin(time * 6 + t.id);
+      const glow = c.createRadialGradient(0, 0, 0, 0, 0, S * 0.5);
+      glow.addColorStop(0, `rgba(255,255,255,${0.25 + pulse * 0.2})`); glow.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = glow; c.fillRect(-S / 2, -S / 2, S, S);
+      const w = S * 0.6, h = S * 0.34;
+      roundRectPath(c, -w / 2, -h / 2, w, h, h / 2);
+      const g = c.createLinearGradient(0, -h / 2, 0, h / 2);
+      g.addColorStop(0, col.light); g.addColorStop(0.45, col.base); g.addColorStop(1, col.dark);
+      c.fillStyle = g; c.fill();
+      c.lineWidth = S * 0.035; c.strokeStyle = col.dark; c.stroke();
+      c.save(); roundRectPath(c, -w / 2, -h / 2, w, h, h / 2); c.clip();
+      c.fillStyle = 'rgba(255,255,255,0.9)';
+      for (const k of [-1, 0, 1]) c.fillRect(k * w * 0.24 - w * 0.045, -h / 2, w * 0.09, h);
+      c.fillStyle = 'rgba(255,255,255,0.45)'; c.fillRect(-w / 2, -h / 2 + h * 0.12, w, h * 0.16);
+      c.restore();
+      c.fillStyle = '#fff'; c.strokeStyle = col.dark; c.lineWidth = S * 0.03;
+      for (const d of [-1, 1]) {
+        const o = Math.sin(time * 8) * S * 0.02;
+        c.beginPath(); c.moveTo(d * (S * 0.48 + o), 0); c.lineTo(d * (S * 0.32 + o), -S * 0.15); c.lineTo(d * (S * 0.32 + o), S * 0.15); c.closePath();
+        c.fill(); c.stroke();
+      }
+      c.restore();
+      break;
+    }
+    case 'bomb': {
+      const r = S * 0.31;
+      c.save(); c.translate(0, S * 0.06);
+      const g = c.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.05, 0, 0, r * 1.1);
+      g.addColorStop(0, col.light); g.addColorStop(0.35, col.base); g.addColorStop(0.8, col.dark); g.addColorStop(1, '#1a0f2e');
+      c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fillStyle = g; c.fill();
+      c.lineWidth = S * 0.035; c.strokeStyle = '#1a0f2e'; c.stroke();
+      c.beginPath(); c.ellipse(-r * 0.35, -r * 0.45, r * 0.35, r * 0.2, -0.6, 0, TAU); c.fillStyle = 'rgba(255,255,255,0.7)'; c.fill();
+      roundRectPath(c, -r * 0.28, -r * 1.22, r * 0.56, r * 0.34, r * 0.08); c.fillStyle = '#3d3552'; c.fill(); c.stroke();
+      c.strokeStyle = '#d9b16b'; c.lineWidth = S * 0.045; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(0, -r * 1.2); c.quadraticCurveTo(r * 0.3, -r * 1.75, r * 0.8, -r * 1.45); c.stroke();
+      const sp = 0.75 + 0.25 * Math.sin(time * 30 + t.id);
+      sparkle(c, r * 0.8, -r * 1.45, S * 0.13 * sp, '#ffb000');
+      sparkle(c, r * 0.8, -r * 1.45, S * 0.07 * sp, '#fff');
+      c.restore();
+      break;
+    }
+    case 'prop': {
+      c.drawImage(sprites[t.color], -S * 0.43, -S * 0.43, S * 0.86, S * 0.86);
+      c.save(); c.rotate(time * 9 + t.id);
+      c.fillStyle = '#fff'; c.strokeStyle = col.dark; c.lineWidth = S * 0.03;
+      for (let i = 0; i < 3; i++) {
+        c.rotate(TAU / 3);
+        c.beginPath(); c.ellipse(0, -S * 0.19, S * 0.085, S * 0.19, 0, 0, TAU); c.fill(); c.stroke();
+      }
+      c.beginPath(); c.arc(0, 0, S * 0.08, 0, TAU); c.fillStyle = col.base; c.fill(); c.stroke();
+      c.restore();
+      break;
+    }
+    case 'light': {
+      const r = S * 0.4 * (1 + 0.05 * Math.sin(time * 5 + t.id));
+      let g;
+      if (c.createConicGradient) {
+        g = c.createConicGradient(time * 2.5, 0, 0);
+        RAINBOW.forEach((cc, i) => g.addColorStop(i / (RAINBOW.length - 1), cc));
+      } else {
+        g = c.createLinearGradient(-r, -r, r, r);
+        RAINBOW.forEach((cc, i) => g.addColorStop(i / (RAINBOW.length - 1), cc));
+      }
+      c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fillStyle = g; c.fill();
+      const w = c.createRadialGradient(-r * 0.3, -r * 0.35, 0, 0, 0, r);
+      w.addColorStop(0, 'rgba(255,255,255,0.85)'); w.addColorStop(0.5, 'rgba(255,255,255,0.15)'); w.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = w; c.fill();
+      c.lineWidth = S * 0.04; c.strokeStyle = '#fff'; c.stroke();
+      const b = [[0.12, -0.78], [-0.38, 0.08], [-0.04, 0.08], [-0.14, 0.78], [0.38, -0.14], [0.04, -0.14]];
+      c.beginPath(); b.forEach(([x, y]) => c.lineTo(x * r, y * r)); c.closePath();
+      c.fillStyle = '#fff'; c.fill(); c.lineWidth = S * 0.03; c.strokeStyle = '#ff8a1f'; c.stroke();
+      break;
+    }
+  }
+}
+
+function drawCrateFallback(c, x, y, S, layers) {
+  const p = S * 0.06, w = S - p * 2;
+  c.save(); c.translate(x + p, y + p);
+  roundRectPath(c, 0, 0, w, w, S * 0.12);
+  const g = c.createLinearGradient(0, 0, 0, w);
+  if (layers >= 2) { g.addColorStop(0, '#c98a4a'); g.addColorStop(1, '#7a4413'); }
+  else { g.addColorStop(0, '#f5b960'); g.addColorStop(1, '#b8691d'); }
+  c.fillStyle = g; c.fill();
+  c.lineWidth = S * 0.05; c.strokeStyle = '#5a2e08'; c.stroke();
+  const inset = w * 0.17;
+  c.strokeStyle = 'rgba(90,46,8,0.75)'; c.lineWidth = S * 0.04;
+  c.strokeRect(inset, inset, w - inset * 2, w - inset * 2);
+  c.beginPath(); c.moveTo(inset, inset); c.lineTo(w - inset, w - inset); c.stroke();
+  c.fillStyle = 'rgba(255,255,255,0.25)'; c.fillRect(w * 0.1, w * 0.06, w * 0.8, w * 0.06);
+  if (layers >= 3) {
+    // третий слой — стальные полосы поперёк
+    c.fillStyle = '#8e9aab'; c.strokeStyle = '#4a5363'; c.lineWidth = S * 0.025;
+    for (const by of [w * 0.3, w * 0.6]) { c.fillRect(0, by, w, w * 0.1); c.strokeRect(0, by, w, w * 0.1); }
+  }
+  if (layers >= 2) {
+    c.fillStyle = '#c9d1dc'; c.strokeStyle = '#5c6675'; c.lineWidth = S * 0.025;
+    for (const [bx, by] of [[0, 0], [w - w * 0.26, 0], [0, w - w * 0.26], [w - w * 0.26, w - w * 0.26]]) {
+      roundRectPath(c, bx, by, w * 0.26, w * 0.26, S * 0.06); c.fill(); c.stroke();
+      c.beginPath(); c.arc(bx + w * 0.13, by + w * 0.13, S * 0.03, 0, TAU); c.fillStyle = '#5c6675'; c.fill(); c.fillStyle = '#c9d1dc';
+    }
+  }
+  c.restore();
+}
+
+export function drawIce(c, x, y, S, layers) {
+  const p = S * 0.04;
+  roundRectPath(c, x + p, y + p, S - p * 2, S - p * 2, S * 0.16);
+  const g = c.createLinearGradient(x, y, x + S, y + S);
+  if (layers >= 2) { g.addColorStop(0, 'rgba(200,245,255,0.95)'); g.addColorStop(1, 'rgba(70,170,240,0.9)'); }
+  else { g.addColorStop(0, 'rgba(210,248,255,0.75)'); g.addColorStop(1, 'rgba(110,200,255,0.6)'); }
+  c.fillStyle = g; c.fill();
+  c.lineWidth = S * 0.035; c.strokeStyle = 'rgba(255,255,255,0.9)'; c.stroke();
+  c.save(); c.clip();
+  c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = S * 0.06;
+  c.beginPath(); c.moveTo(x + S * 0.1, y + S * 0.45); c.lineTo(x + S * 0.45, y + S * 0.1);
+  c.moveTo(x + S * 0.55, y + S * 0.95); c.lineTo(x + S * 0.95, y + S * 0.55); c.stroke();
+  c.restore();
+}
+
+export function canvasIcon(size, draw) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  draw(c, size);
+  return cv.toDataURL();
+}
+
+// ---------- Версии на 3D-иконках (с откатом на процедурную графику) ----------
+export function makeGemSprite(i, size) {
+  const im = IMG[PIECES[i]];
+  if (!im) return makeGemSpriteFallback(i, size);
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.shadowColor = 'rgba(25,0,60,0.5)';
+  c.shadowBlur = size * 0.06;
+  c.shadowOffsetY = size * 0.045;
+  const p = size * 0.06;
+  c.drawImage(im, p, p, size - p * 2, size - p * 2);
+  return cv;
+}
+
+function glow(c, S, color, time, id) {
+  const pulse = 0.5 + 0.5 * Math.sin(time * 5 + id);
+  const g = c.createRadialGradient(0, 0, 0, 0, 0, S * 0.5);
+  g.addColorStop(0, '#ffffffee');
+  g.addColorStop(0.35, color + 'ee');
+  g.addColorStop(0.7, color + '77');
+  g.addColorStop(1, color + '00');
+  c.fillStyle = g;
+  c.beginPath(); c.arc(0, 0, S * (0.46 + pulse * 0.04), 0, TAU); c.fill();
+  c.lineWidth = S * 0.035;
+  c.strokeStyle = `rgba(255,255,255,${0.35 + pulse * 0.3})`;
+  c.beginPath(); c.arc(0, 0, S * 0.42, 0, TAU); c.stroke();
+}
+
+export function drawSpecial(c, t, S, time, sprites) {
+  const col = COLORS[t.color] || COLORS[4];
+  const id = t.id || 0;
+  switch (t.special) {
+    case 'rocketH':
+    case 'rocketV': {
+      if (!IMG.rocket) return drawSpecialFallback(c, t, S, time, sprites);
+      glow(c, S, col.base, time, id);
+      c.save();
+      c.rotate(t.special === 'rocketH' ? Math.PI / 4 : -Math.PI / 4);
+      const w = Math.sin(time * 12 + id) * S * 0.02;
+      c.drawImage(IMG.rocket, -S * 0.42 + w, -S * 0.42, S * 0.84, S * 0.84);
+      c.restore();
+      // стрелки направления
+      c.save();
+      if (t.special === 'rocketV') c.rotate(Math.PI / 2);
+      c.fillStyle = '#fff'; c.strokeStyle = col.dark; c.lineWidth = S * 0.025; c.lineJoin = 'round';
+      const o = (Math.sin(time * 6 + id) + 1) * S * 0.015;
+      for (const d of [-1, 1]) {
+        c.beginPath(); c.moveTo(d * (S * 0.5 + o), 0); c.lineTo(d * (S * 0.4 + o), -S * 0.08); c.lineTo(d * (S * 0.4 + o), S * 0.08); c.closePath();
+        c.fill(); c.stroke();
+      }
+      c.restore();
+      break;
+    }
+    case 'bomb': {
+      if (!IMG.bomb) return drawSpecialFallback(c, t, S, time, sprites);
+      glow(c, S, col.base, time, id);
+      const k = 1 + Math.sin(time * 8 + id) * 0.04;
+      c.save(); c.scale(k, k);
+      c.drawImage(IMG.bomb, -S * 0.44, -S * 0.46, S * 0.88, S * 0.88);
+      c.restore();
+      break;
+    }
+    case 'prop': {
+      if (!IMG.heli) return drawSpecialFallback(c, t, S, time, sprites);
+      glow(c, S, col.base, time, id);
+      const b = Math.sin(time * 6 + id) * S * 0.04;
+      c.drawImage(IMG.heli, -S * 0.42, -S * 0.42 + b, S * 0.84, S * 0.84);
+      break;
+    }
+    case 'light': {
+      const r = S * 0.42 * (1 + 0.05 * Math.sin(time * 5 + id));
+      let g;
+      if (c.createConicGradient) {
+        g = c.createConicGradient(time * 2.5, 0, 0);
+        RAINBOW.forEach((cc, i) => g.addColorStop(i / (RAINBOW.length - 1), cc));
+      } else {
+        g = c.createLinearGradient(-r, -r, r, r);
+        RAINBOW.forEach((cc, i) => g.addColorStop(i / (RAINBOW.length - 1), cc));
+      }
+      c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fillStyle = g; c.fill();
+      const w = c.createRadialGradient(-r * 0.3, -r * 0.35, 0, 0, 0, r);
+      w.addColorStop(0, 'rgba(255,255,255,0.9)'); w.addColorStop(0.45, 'rgba(255,255,255,0.2)'); w.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = w; c.fill();
+      c.lineWidth = S * 0.045; c.strokeStyle = '#fff'; c.stroke();
+      if (IMG.bolt) c.drawImage(IMG.bolt, -S * 0.27, -S * 0.27, S * 0.54, S * 0.54);
+      else drawSpecialFallback(c, t, S, time, sprites);
+      break;
+    }
+  }
+}
+
+export function drawCrate(c, x, y, S, layers) {
+  if (!IMG.package) return drawCrateFallback(c, x, y, S, layers);
+  c.save();
+  c.translate(x + S / 2, y + S / 2);
+  c.shadowColor = 'rgba(25,0,60,0.45)'; c.shadowBlur = S * 0.06; c.shadowOffsetY = S * 0.04;
+  c.drawImage(IMG.package, -S * 0.48, -S * 0.48, S * 0.96, S * 0.96);
+  c.shadowColor = 'transparent';
+  const w = S * 0.7;
+  if (layers >= 3) {
+    c.fillStyle = '#9aa6b8'; c.strokeStyle = '#4a5363'; c.lineWidth = S * 0.025;
+    for (const by of [-0.1, 0.18]) { roundRectPath(c, -w / 2, by * S, w, S * 0.08, S * 0.03); c.fill(); c.stroke(); }
+  }
+  if (layers >= 2) {
+    c.fillStyle = '#d4dae4'; c.strokeStyle = '#5c6675'; c.lineWidth = S * 0.025;
+    const q = S * 0.17;
+    for (const [bx, by] of [[-w / 2, -w / 2 + S * 0.02], [w / 2 - q, -w / 2 + S * 0.02], [-w / 2, w / 2 - q + S * 0.06], [w / 2 - q, w / 2 - q + S * 0.06]]) {
+      roundRectPath(c, bx, by, q, q, S * 0.04); c.fill(); c.stroke();
+    }
+  }
+  c.restore();
+}
