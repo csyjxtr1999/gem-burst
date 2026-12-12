@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#4b1fa8">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Gem Burst">
+  <meta name="description" content="Яркая игра «три в ряд» с бесконечными уровнями, ракетами, бомбами и молниями.">
+  <title>Gem Burst — три в ряд</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/nunito-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Фон: задник (небо, горы) → облака → передний план (арка, замок, листья) -->
+  <div id="scene" aria-hidden="true">
+    <div class="bgstack">
+      <img class="bg-back" src="assets/bg/back.webp" alt="">
+      <canvas id="sky"></canvas>
+      <img class="bg-front" src="assets/bg/front.webp" alt="">
+    </div>
+    <div class="shade"></div>
+  </div>
+
+  <div id="app">
+    <!-- Меню / карта -->
+    <section id="menu" class="screen">
+      <header class="topbar">
+        <div class="pill"><img src="assets/emoji/star.png" alt=""><b id="mStars">0</b></div>
+        <div class="pill"><img src="assets/emoji/coin.png" alt=""><b id="mCoins">0</b></div>
+        <button id="soundBtn" class="sqbtn blue" aria-label="Звук"><img src="assets/emoji/music.png" alt=""></button>
+      </header>
+      <div class="logo">
+        <img class="crown" src="assets/emoji/crown.png" alt="">
+        <div class="logo-gem">Gem</div>
+        <div class="logo-burst">Burst</div>
+        <div class="ribbon small">Собирай. Комбинируй. Побеждай!</div>
+      </div>
+      <div id="map" class="map"></div>
+      <div class="menu-bottom">
+        <button id="playBtn" class="bigbtn">Играть · <span id="playLvl">1</span></button>
+      </div>
+    </section>
+
+    <!-- Игра -->
+    <section id="game" class="screen hidden">
+      <header class="hud">
+        <button id="pauseBtn" class="sqbtn red" aria-label="Пауза"><span class="pause-ico"></span></button>
+        <div class="hud-center">
+          <div class="hud-level">Уровень <b id="hLevel">1</b></div>
+          <div class="scorebar">
+            <div id="barFill"></div>
+            <i class="mark" id="mark1"></i><i class="mark" id="mark2"></i><i class="mark" id="mark3"></i>
+          </div>
+          <div class="hud-score" id="hScore">0</div>
+        </div>
+        <div class="hud-moves"><b id="hMoves">20</b><small>ходов</small></div>
+      </header>
+      <div id="goals" class="goals"></div>
+      <div id="boardWrap">
+        <canvas id="board"></canvas>
+        <div id="banner"></div>
+      </div>
+      <footer class="tools" id="tools">
+        <button class="tool" data-tool="hammer"><img src="assets/emoji/hammer.png" alt=""><span class="cnt"></span><small>Молот</small></button>
+        <button class="tool" data-tool="row"><img src="assets/emoji/bow.png" alt=""><span class="cnt"></span><small>Стрела</small></button>
+        <button class="tool" data-tool="col"><img src="assets/emoji/firecracker.png" alt=""><span class="cnt"></span><small>Пушка</small></button>
+        <button class="tool" data-tool="shuffle"><img src="assets/emoji/shuffle.png" alt=""><span class="cnt"></span><small>Микс</small></button>
+      </footer>
+    </section>
+
+    <div id="modal" class="modal hidden"><div class="card" id="modalCard"></div></div>
+    <div id="toast"></div>
+  </div>
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>

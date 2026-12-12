@@ -1,0 +1,18 @@
+{
+  "name": "Gem Burst — три в ряд",
+  "short_name": "Gem Burst",
+  "description": "Яркая игра «три в ряд» с бесконечными уровнями, ракетами, бомбами и молниями.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#3a0ca3",
+  "theme_color": "#3a0ca3",
+  "lang": "ru",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
