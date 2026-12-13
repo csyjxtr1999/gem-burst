@@ -1,3 +1,4 @@
+import { advanceEvent, rise } from './events.js';
 // Безграфическая копия правил игры из js/game.js + бот.
 // Если меняете правила в game.js (бонусы, гравитацию, совпадения) — синхронизируйте здесь
 // и перезапустите `node tools/calibrate.mjs`.
@@ -9,6 +10,7 @@ const pickR = a => a[Math.floor(Math.random() * a.length)];
 
 export class Sim {
   constructor(lv) {
+    this.turns = 0;
     this.lv = lv;
     this.colors = lv.colors;
     this.goals = lv.goals.map(g => ({ type: g.type, color: g.color, left: g.count }));
@@ -24,8 +26,19 @@ export class Sim {
     this.fill();
   }
 
+  // Для подсказки берём копию текущего поля без генерации случайной раскладки.
+  static fromBoard(lv, grid, goals, exits) {
+    const s = Object.create(Sim.prototype);
+    s.lv = lv; s.colors = lv.colors; s.exits = exits; s.goals = goals;
+    s.grid = grid.map(row => row.map(({p, ice, crate, chain, k, tile}) => ({
+      p, ice, crate, chain, k, t: tile && {color: tile.color, sp: tile.special, key: tile.key}
+    })));
+    return s;
+  }
+
   clone() {
     const s = Object.create(Sim.prototype);
+    s.turns = this.turns;
     s.lv = this.lv; s.colors = this.colors; s.exits = this.exits; s.slimeHit = this.slimeHit; s.quiet = this.quiet;
     s.goals = this.goals.map(g => ({ ...g }));
     s.grid = this.grid.map(row => row.map(cl => ({ p: cl.p, ice: cl.ice, crate: cl.crate, k: cl.k, chain: cl.chain, t: cl.t ? { ...cl.t } : null })));
@@ -336,6 +349,10 @@ export class Sim {
   }
   gravity() { do { this.fall(); } while (this.collectKeys()); }
   fall() {
+    if (this.lv.mode?.type === 'gravity' && this.turns % 2) {
+      rise(this.grid, 't', () => this.tile(this.rc()));
+      return;
+    }
     const g = this.grid;
     const open = (r, c) => g[r][c].p && !g[r][c].crate;
     let changed = true, guard = 0;
@@ -370,7 +387,7 @@ export class Sim {
     }
   }
 
-  resolve(swapIds = null) {
+  resolve(swapIds = null, preview = false) {
     for (let guard = 0; guard < 60; guard++) {
       const groups = this.findGroups();
       if (!groups.length) break;
@@ -406,6 +423,7 @@ export class Sim {
         t.sp = x.sp; t.act = false;
         if (x.sp === 'light') t.color = -1;
       }
+      if (preview) return cr.map(x => x.sp);
       this.gravity();
       swapIds = null;
     }
@@ -452,14 +470,18 @@ export class Sim {
   apply(m) {
     this.slimeHit = false;
     this.applyMove(m);
+    this.turns++;
+    if (this.lv.mode && !this.goalsDone()) {
+      if (advanceEvent(this.lv.mode.type, this.grid, this.turns, 't').length) this.resolve();
+    }
     this.spreadSlime();
   }
-  applyMove(m) {
+  applyMove(m, preview = false) {
     if (m.tap) {
       const t = this.grid[m.r][m.c].t;
       t.act = true;
       this.run([{ r: m.r, c: m.c, t }]);
-      this.gravity(); this.resolve();
+      if (!preview) { this.gravity(); this.resolve(); }
       return;
     }
     const A = this.grid[m.r1][m.c1], B = this.grid[m.r2][m.c2];
@@ -467,10 +489,10 @@ export class Sim {
     A.t = tb; B.t = ta;
     if (ta.sp || tb.sp) {
       this.combo(ta, m.r2, m.c2, tb, m.r1, m.c1);
-      this.gravity(); this.resolve();
+      if (!preview) { this.gravity(); this.resolve(); }
       return;
     }
-    this.resolve([m.r2 * COLS + m.c2, m.r1 * COLS + m.c1]);
+    return this.resolve([m.r2 * COLS + m.c2, m.r1 * COLS + m.c1], preview);
   }
 
   shuffle() {

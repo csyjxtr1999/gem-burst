@@ -1,4 +1,10 @@
-import { COLS, ROWS, generateLevel, setCalibration, hasCalibration, buildBonus, worldOf, worldName, worldTheme, WORLD_SIZE, GEN_VERSION, KIND_SLIME, KIND_PAINT } from './levels.js';
+import { PRE_PRICE, CHEST_COINS, WEEKLY_COINS, buyStarter, awardWeek, awardLevel, abandonLevel } from './rewards.js';
+import { EVENTS, EVENT_START, EVENT_STEP, eventAt, weekId, eventLevel, advanceEvent, rise, paintEvent } from './events.js';
+import { LESSONS, TOOL_LEVELS, PRE_LEVELS } from './lessons.js';
+import { PROJECTS, availableStars, buildNext, castleArt, drawTrail } from './kingdom.js';
+import { Sim } from './sim.js';
+import { bestHint } from './hints.js';
+import { COLS, ROWS, INTRO, generateLevel, setCalibration, hasCalibration, buildBonus, worldOf, worldName, worldTheme, WORLD_SIZE, GEN_VERSION, KIND_SLIME, KIND_PAINT } from './levels.js';
 import { sfx, unlock, setEnabled, vibrate } from './audio.js';
 import { initSky } from './sky.js';
 import { COLORS, RAINBOW, PIECES, IMG, imgSrc, loadImages, makeGemSprite, drawSpecial, drawCrate, drawIce, drawChain, drawKey, drawArrow, drawSlime, drawPaint, toolIcon, canvasIcon, roundRectPath } from './gfx.js';
@@ -13,7 +19,7 @@ const DIRS4 = [[0, 1], [1, 0], [0, -1], [-1, 0]];
 /* ================= Сохранение ================= */
 const SAVE_KEY = 'gemburst-save-v1';
 const DEFAULT_SAVE = {
-  level: 1, coins: 300, stars: {}, starsTotal: null, sound: true,
+  failedLevel: 0, lastWeek: -1, castle: 0, level: 1, coins: 300, stars: {}, starsTotal: null, sound: true,
   tools: { hammer: 3, row: 2, col: 2, shuffle: 2 },
   pre: { rocket: 2, bomb: 2, light: 1 },
   seen: {},                       // какие подсказки о новых препятствиях уже показаны
@@ -41,6 +47,7 @@ function loadSave() {
   out.level = Math.max(1, Math.floor(+out.level) || 1);
   out.coins = Math.max(0, Math.floor(+out.coins) || 0);
   if (out.starsTotal == null) out.starsTotal = Object.values(out.stars).reduce((a, b) => a + (+b || 0), 0);
+  out.castle = Math.min(PROJECTS.length, Math.max(0, Math.floor(+out.castle) || 0));
   return out;
 }
 let restoring = false;           // идёт восстановление по коду — текущее сохранение нельзя записывать поверх
@@ -83,7 +90,7 @@ function getCalibWorker() {
 }
 // Промис завершается, когда уровень откалиброван (или калибровка невозможна — тогда используется формула)
 function ensureCalibrated(n) {
-  if (hasCalibration(n)) return Promise.resolve();
+  if (eventAt(n) || hasCalibration(n)) return Promise.resolve();
   const w = getCalibWorker();
   if (!w) return Promise.resolve();
   return new Promise(res => {
@@ -94,7 +101,6 @@ function ensureCalibrated(n) {
 const prefetchLevels = () => { ensureCalibrated(save.level); ensureCalibrated(save.level + 1); ensureCalibrated(save.level + 2); };
 
 const TOOL_PRICE = { hammer: 150, row: 200, col: 200, shuffle: 100 };
-const PRE_PRICE = { rocket: 120, bomb: 150, light: 250 };
 const EXTRA_MOVES_PRICE = 150;
 
 /* ================= Твины / таймеры ================= */
@@ -105,6 +111,7 @@ const ease = {
   inOutQuad: k => (k < 0.5 ? 2 * k * k : -1 + (4 - 2 * k) * k),
   outBack: k => { const s = 1.9; k -= 1; return k * k * ((s + 1) * k + s) + 1; },
 };
+let skipping = false, pausePending = false, turns = 0;
 const tweens = [], timers = [];
 function tween(obj, to, dur, fn = ease.outQuad) {
   for (let i = tweens.length - 1; i >= 0; i--) {
@@ -113,13 +120,14 @@ function tween(obj, to, dur, fn = ease.outQuad) {
     for (const k in to) delete tw.to[k];
     if (!Object.keys(tw.to).length) { tweens.splice(i, 1); tw.res(); }
   }
+  if (skipping) { Object.assign(obj, to); return Promise.resolve(); }
   return new Promise(res => {
     const from = {};
     for (const k in to) from[k] = obj[k];
     tweens.push({ obj, from, to: { ...to }, dur: Math.max(dur, 0.001), t: 0, fn, res });
   });
 }
-const wait = sec => new Promise(res => timers.push({ t: sec, res }));
+const wait = sec => skipping ? Promise.resolve() : new Promise(res => timers.push({ t: sec, res }));
 function updateTweens(dt) {
   for (let i = tweens.length - 1; i >= 0; i--) {
     const tw = tweens[i];
@@ -181,6 +189,21 @@ let state = 'menu';           // menu | play
 let level = null, grid = [], moves = 0, score = 0, goals = [];
 let busy = true, selected = null, activeTool = null;
 let idleTime = 0, hintMove = null, hudDirty = true;
+let lesson = null;
+function showLesson(value) {
+  lesson = value;
+  $('#lesson').style.visibility = '';
+  $('#lesson').textContent = lesson?.text || '';
+  $('#lesson').classList.toggle('hidden', !lesson);
+  if (lesson) hintMove = lesson.move;
+}
+function endLesson() {
+  if (!lesson) return;
+  // Не меняем размер канваса посреди первого обмена.
+  lesson = null;
+  $('#lesson').style.visibility = 'hidden';
+  clearHint();
+}
 let tileId = 0;
 const dying = [], particles = [], fx = [];
 let shake = 0, flash = 0, time = 0;
@@ -532,6 +555,25 @@ function render() {
       else drawCrate(c, cc * TS, r * TS, TS, cell.crate);
     }
     else if (cell.chain) drawChain(c, cc * TS, r * TS, TS);
+  }
+
+  if (level.mode) paintEvent(c, TS, level.mode.type, turns);
+  if (lesson && !busy) {
+    const { r1, c1, r2, c2 } = lesson.move;
+    c.save();
+    c.strokeStyle = '#ffed7d'; c.lineWidth = TS * .066;
+    c.shadowColor = '#632704'; c.shadowBlur = 4;
+    for (const [r,col] of [[r1,c1],[r2,c2]]) {
+      roundRectPath(c, col*TS+2, r*TS+2, TS-4, TS-4, TS*.2); c.stroke();
+    }
+    c.translate((c1+c2+1)*TS/2, (r1+r2+1)*TS/2);
+    c.rotate(Math.atan2(r2-r1, c2-c1));
+    c.translate(TS*.04*Math.sin(time*5),0);
+    c.beginPath(); c.moveTo(-TS*.17,0); c.lineTo(TS*.15,0);
+    c.moveTo(0,-TS*.14); c.lineTo(TS*.15,0); c.lineTo(0,TS*.14);
+    c.lineCap = c.lineJoin = 'round';
+    c.lineWidth = TS*.14; c.strokeStyle = '#673079'; c.stroke();
+    c.lineWidth = TS*.078; c.strokeStyle = '#fffbb0'; c.stroke(); c.restore();
   }
 
   // выходы для ключей: стрелки под нижними клетками
@@ -1007,6 +1049,10 @@ function verticalBlocked(r, c) {
 }
 
 function applyGravity() {
+  if (level.mode?.type === 'gravity' && turns % 2) {
+    return rise(grid, 'tile', (x,y) => Object.assign(newTile(randColor()), {x,y}))
+      .map(({t,r,c}) => Object.assign(t, {tx:c,ty:r}));
+  }
   const moved = new Set();
   const spawnCount = Array(COLS).fill(0);
   const open = (r, c) => grid[r][c].p && !grid[r][c].crate;
@@ -1189,7 +1235,7 @@ function recoverBoard() {
   dying.length = 0; propReserved.clear();
 }
 
-function useMove() { moves = Math.max(0, moves - 1); moveUsed = true; hudDirty = true; }
+function useMove() { endLesson(); moves = Math.max(0, moves - 1); moveUsed = true; hudDirty = true; }
 
 function trySwap(r1, c1, r2, c2) {
   if (!swappable(r1, c1) || !swappable(r2, c2)) return;
@@ -1229,8 +1275,35 @@ function tapSpecial(r, c) {
   });
 }
 
+async function moveEvent() {
+  const type = level.mode.type;
+  const changes = advanceEvent(type, grid, turns, 'tile');
+  setHudTitle();
+  if (!changes.length) return;
+  await Promise.all(changes.map(async ({r,c,piece}) => {
+    if (!piece) {
+      burst(c+.5, r+.5, '#ffc85e', 14);
+      sfx.crate();
+      return;
+    }
+    if (type === 'portal' || c === 0) {
+      await tween(piece, {scale:.08}, .13, ease.inQuad);
+      piece.x = c; piece.y = r;
+      burst(c+.5, r+.5, '#afffff', 6);
+      await tween(piece, {scale:1}, .17, ease.outBack);
+    } else await tween(piece, {x:c,y:r}, .3, ease.inOutQuad);
+  }));
+  await resolve();
+}
+
 async function afterTurn() {
   hudDirty = true;
+  const used = moveUsed;
+  moveUsed = false;
+  if (used) {
+    turns++;
+    if (level.mode && !goalsDone()) await moveEvent();
+  }
   if (level.bonus) {
     if (moves <= 0) { await bonusEnd(); return; }
     if (!findMove()) await shuffleBoard();
@@ -1238,11 +1311,10 @@ async function afterTurn() {
     saveSession();
     return;
   }
-  if (moveUsed && goalOf('slime')) {
+  if (used && goalOf('slime')) {
     if (slimeHit) slimeQuiet = 0;
     else if (++slimeQuiet >= 2 && !goalsDone()) { slimeQuiet = 0; await spreadSlime(); }
   }
-  moveUsed = false;
   if (!goalsDone() && !findMove()) await shuffleBoard();
   if (goalsDone()) { await winSequence(); return; }
   if (moves <= 0) { busy = true; saveSession(); await wait(0.4); showLose(); return; }
@@ -1289,6 +1361,7 @@ function useTool(r, c) {
   const cell = cellAt(r, c);
   if (!cell || !cell.p) return;
   if (tool === 'hammer' && ((!cell.tile && !cell.crate && !cell.ice) || (cell.tile && cell.tile.key && !cell.ice && !cell.chain && !cell.crate))) { sfx.invalid(); return; }
+  endLesson();
   setTool(null);
   save.tools[tool]--;
   persist();
@@ -1316,13 +1389,14 @@ function setTool(t) {
 
 function onToolButton(tool) {
   unlock();
-  if (state !== 'play' || level.bonus) return;
+  if (state !== 'play' || level.bonus || level.week != null || save.level < TOOL_LEVELS[tool]) return;
   if (activeTool === tool) { setTool(null); return; }
   if (busy) return;
   if (save.tools[tool] <= 0) { offerBuyTool(tool); return; }
   sfx.click();
   if (tool === 'shuffle') {
     setTool(null);
+    endLesson();
     save.tools.shuffle--;
     persist();
     updateTools();
@@ -1357,6 +1431,7 @@ function offerBuyTool(tool) {
 
 function updateTools() {
   document.querySelectorAll('.tool').forEach(b => {
+    b.classList.toggle('hidden', save.level < TOOL_LEVELS[b.dataset.tool]);
     const n = save.tools[b.dataset.tool];
     const cnt = b.querySelector('.cnt');
     cnt.textContent = n > 0 ? n : '+';
@@ -1383,45 +1458,65 @@ async function detonateAll() {
   }
 }
 
+// Пропускаем только ожидание анимаций. Все попадания и награды считаются как обычно.
+async function finale(run) {
+  pausePending = false;
+  $('#pauseBtn').disabled = true;
+  const skip = $('#skipBtn');
+  skip.classList.remove('hidden');
+  skip.onclick = () => {
+    skipping = true; setEnabled(false);
+    skip.classList.add('hidden');
+    updateTweens(Infinity);
+  };
+  try { await run(); }
+  finally {
+    if (skipping) {
+      dying.length = particles.length = fx.length = 0;
+      flash = shake = 0;
+      $('#banner').classList.remove('show');
+      $('#hScore').textContent = shownScore = score;
+    }
+    skipping = false; setEnabled(save.sound);
+    skip.classList.add('hidden');
+    $('#pauseBtn').disabled = false;
+  }
+}
 async function winSequence() {
   busy = true;
   setTool(null);
   saveSession();   // если приложение закроют во время салюта — победа не потеряется
-  await wait(0.3);
-  showBanner('Цель выполнена!', true);
-  sfx.win();
-  await wait(1.1);
-  // оставшиеся ходы превращаются в ракеты
-  let guard = 0;
-  while (moves > 0 && guard++ < 60) {
-    const cand = [];
-    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const cl = grid[r][c], t = cl.tile; if (t && !t.special && !t.key && !cl.chain) cand.push(t); }
-    if (!cand.length) break;
-    moves--; hudDirty = true;
-    const t = pickR(cand);
-    t.special = Math.random() < 0.5 ? 'rocketH' : 'rocketV';
-    t.scale = 0.3; tween(t, { scale: 1 }, 0.25, ease.outBack);
-    burst(t.x + 0.5, t.y + 0.5, '#fff', 8, 4, 'star');
-    addScore(100, t.x + 0.5, t.y + 0.5);
-    sfx.create();
-    await wait(0.1);
-  }
-  await detonateAll();
-  await wait(0.4);
+  await finale(async () => {
+    await wait(0.3);
+    showBanner('Цель выполнена!', true);
+    sfx.win();
+    await wait(1.1);
+    // оставшиеся ходы превращаются в ракеты
+    let guard = 0;
+    while (moves > 0 && guard++ < 60) {
+      const cand = [];
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const cl = grid[r][c], t = cl.tile; if (t && !t.special && !t.key && !cl.chain) cand.push(t); }
+      if (!cand.length) break;
+      moves--; hudDirty = true;
+      const t = pickR(cand);
+      t.special = Math.random() < 0.5 ? 'rocketH' : 'rocketV';
+      t.scale = 0.3; tween(t, { scale: 1 }, 0.25, ease.outBack);
+      burst(t.x + 0.5, t.y + 0.5, '#fff', 8, 4, 'star');
+      addScore(100, t.x + 0.5, t.y + 0.5);
+      sfx.create();
+      await wait(0.1);
+    }
+    await detonateAll();
+    await wait(0.4);
+  });
 
+  if (level.week != null) { finishWeekly(); return; }
   const n = level.n;
-  const first = save.level === n;
   const stars = score >= level.t3 ? 3 : score >= level.t2 ? 2 : 1;
-  const mult = level.royal ? 3 : level.hard ? 2 : 1;
-  const reward = first ? (20 + stars * 15) * mult : 10;
-  const prev = save.stars[n] || 0;
-  if (stars > prev) { save.starsTotal += stars - prev; save.stars[n] = stars; }
-  save.coins += reward;
-  let gift = null;
   questAdd('win', 1);
+  const {first, chest, reward} = awardLevel(save, level, stars);
+  let gift = null;
   if (first) {
-    save.streak++; save.bestStreak = Math.max(save.bestStreak, save.streak);
-    save.level = n + 1;
     if (n % 5 === 0) { gift = pickR(TOOL_KEYS); save.tools[gift]++; }
     if (level.royal) {
       // праздник: награда за мир и бонусная игра
@@ -1434,7 +1529,7 @@ async function winSequence() {
   persist();
   clearSession();
   prefetchLevels();
-  showWin(stars, reward, gift, first && level.royal ? n : 0);
+  showWin(stars, reward, gift, first && level.royal ? n : 0, chest);
 }
 
 function countUp(el, to, ms = 700) {
@@ -1447,7 +1542,7 @@ function countUp(el, to, ms = 700) {
   requestAnimationFrame(step);
 }
 
-function showWin(stars, reward, gift, festival) {
+function showWin(stars, reward, gift, festival, chest) {
   const tag = level.royal ? `<p class="tag royal"><img src="${imgSrc('crown')}" alt=""> Королевский · награда ×3</p>`
     : level.hard ? `<p class="tag hard"><img src="${imgSrc('fire')}" alt=""> Сложный уровень · награда ×2</p>` : '';
   openModal(`
@@ -1456,6 +1551,7 @@ function showWin(stars, reward, gift, festival) {
     <p>Счёт: <b>${score}</b></p>
     ${tag}
     <div class="reward big"><img src="${imgSrc('coin')}" alt=""><span id="rewardNum">+0</span></div>
+    ${chest ? `<p class="gift"><img src="${icons.paint}" alt="">В том числе ${CHEST_COINS} из сундука</p>` : ''}
     ${gift ? `<p class="gift"><img src="${imgSrc('gift')}" alt=""> Подарок: <img src="${icons.tool[gift]}" alt=""> ${TOOL_NAMES[gift]} +1</p>` : ''}
     <button class="bigbtn" id="nextBtn">${festival ? 'Праздник! ▶' : 'Дальше ▶'}</button>
     ${festival ? '' : '<button class="linkbtn" id="mapBtn">На карту</button>'}`);
@@ -1502,12 +1598,15 @@ const BONUS_CAP = 800;
 
 async function bonusEnd() {
   busy = true;
-  await wait(0.3);
-  showBanner('Время вышло!', true);
-  sfx.win();
-  await wait(0.9);
-  await detonateAll();
-  await wait(0.4);
+  saveSession();
+  await finale(async () => {
+    await wait(0.3);
+    showBanner('Ходы закончились!', true);
+    sfx.win();
+    await wait(0.9);
+    await detonateAll();
+    await wait(0.4);
+  });
   const won = Math.min(BONUS_CAP, goals[0].left);
   save.coins += won;
   save.pendingBonus = 0;
@@ -1537,16 +1636,30 @@ function showNewWorld() {
   $('#goBtn').onclick = closeModal;
 }
 
+function goalName(g) {
+  if (g.type === 'collect') return ['Сердца','Мандарины','Звёзды','Клевер','Кристаллы','Виноград'][g.color];
+  return TIPS[g.type]?.[0] || 'Монеты';
+}
 function goalsHTML(gs) {
-  return gs.filter(g => g.type !== 'coin' && (g.left > 0 || g.left === undefined)).map(g => `<div class="goal"><img src="${goalIcon(g)}" alt=""><span>${g.left ?? g.count}</span></div>`).join('');
+  return gs.filter(g => g.type !== 'coin' && (g.left > 0 || g.left === undefined)).map(g => `<div class="goal"><img src="${goalIcon(g)}" alt="${goalName(g)}"><span>${g.left ?? g.count}</span></div>`).join('');
 }
 
 function showLose() {
   sfx.lose();
+  if (level.week != null) {
+    openModal(`<div class="ribbon long">Ходы закончились</div>
+      <p>Осталось собрать</p><div class="intro-goals">${goalsHTML(goals)}</div>
+      <p>Серия побед сохранена.</p>
+      <button class="bigbtn" id="retryBtn">Попробовать ещё</button>
+      <button class="linkbtn" id="mapBtn">На карту</button>`);
+    $('#retryBtn').onclick = () => { clearSession(); showMenu(); showWeekly(); };
+    $('#mapBtn').onclick = () => { clearSession(); showMenu(); };
+    return;
+  }
   const canBuy = save.coins >= EXTRA_MOVES_PRICE;
   openModal(`
     <div class="ribbon long">Ходы закончились</div>
-    <p>Осталось совсем немного:</p>
+    <p>Осталось собрать</p>
     <div class="intro-goals">${goalsHTML(goals)}</div>
     <button class="bigbtn gold" id="moreBtn" ${canBuy ? '' : 'disabled'}>+5 ходов · <img class="inl" src="${imgSrc('coin')}" alt="">${EXTRA_MOVES_PRICE}</button>
     <p class="muted">У вас: ${fmt(save.coins)} монет</p>
@@ -1562,9 +1675,10 @@ function showLose() {
   $('#mapBtn').onclick = () => { breakStreak(); closeModal(); clearSession(); showMenu(); };
 }
 // Серия побед обрывается, если уровень не пройден с первой попытки
+function atRisk() { return turns > 0 && level && !level.bonus && level.n === save.level && save.streak > 0; }
 function breakStreak() {
-  if (!level || level.bonus || level.n !== save.level || !save.streak) return;
-  save.streak = 0; persist();
+  abandonLevel(save, level);
+  persist();
 }
 // Подарок на старте уровня за серию побед
 function streakGift() { return save.streak >= 10 ? ['rocket', 'bomb', 'light'] : save.streak >= 5 ? ['rocket', 'bomb'] : save.streak >= 3 ? ['rocket'] : []; }
@@ -1576,7 +1690,7 @@ function goalIcon(g) {
 }
 
 function renderGoals() {
-  $('#goals').innerHTML = goals.map((g, i) => `<div class="goal" data-i="${i}"><img src="${goalIcon(g)}" alt=""><span></span></div>`).join('');
+  $('#goals').innerHTML = goals.map((g, i) => `<div class="goal" data-i="${i}"><img src="${goalIcon(g)}" alt="${goalName(g)}"><span></span></div>`).join('');
 }
 
 const bumpQueue = new Set();
@@ -1586,7 +1700,7 @@ function bumpGoal(g) { bumpQueue.add(goals.indexOf(g)); hudDirty = true; }
 const flyLayer = $('#fly');
 let flying = 0;
 function flyToGoal(src, x, y, g) {
-  if (flying >= 14 || !src || document.hidden || !flyLayer.animate) return;
+  if (skipping || flying >= 14 || !src || document.hidden || !flyLayer.animate) return;
   const el = document.querySelector(`#goals .goal[data-i="${goals.indexOf(g)}"] img`);
   if (!el) return;
   const b = canvas.getBoundingClientRect(), tr = el.getBoundingClientRect();
@@ -1611,7 +1725,13 @@ let shownScore = 0;
 function setHudTitle() {
   const badge = level.royal ? `<img src="${imgSrc('crown')}" alt="">` : level.hard ? `<img src="${imgSrc('fire')}" alt="">` : '';
   $('.hud-level').innerHTML = level.bonus ? `<img src="${imgSrc('moneybag')}" alt="">Золотая лихорадка` : `${badge}Уровень <b>${level.n}</b>`;
-  $('#game').classList.toggle('bonus', !!level.bonus);
+  if (level.mode) {
+    const gravity = level.mode.type === 'gravity' ? (turns%2 ? ' ↑' : ' ↓') : '';
+    const title = level.mode.type === 'gravity' ? 'Тяга' : level.mode.name;
+    $('.hud-level').textContent = (level.n ? level.n + ' · ' : '') + title + gravity;
+  }
+  $('#game').classList.toggle('bonus', !!level.bonus || level.week != null);
+  $('#game').classList.toggle('weekly', level.week != null);
 }
 function updateHUD() {
   if (!level) return;
@@ -1651,6 +1771,7 @@ function tickScore() {
 
 let bannerTimer = 0;
 function showBanner(text, gold = false) {
+  if (skipping) return;
   const b = $('#banner');
   b.textContent = text;
   b.classList.remove('show', 'gold');
@@ -1709,8 +1830,12 @@ function updateConfetti(dt) {
 function clearHint() { hintMove = null; idleTime = 0; }
 function updateHint(dt) {
   if (busy || activeTool || !$('#modal').classList.contains('hidden')) { idleTime = 0; return; }
+  if (lesson) { hintMove = lesson.move; return; }
   idleTime += dt;
-  if (idleTime > 5 && !hintMove) hintMove = findMove();
+  if (idleTime > 5 && !hintMove) {
+    const board = Sim.fromBoard(level, grid, goals, exits);
+    hintMove = bestHint(board) || findMove();
+  }
 }
 
 /* ================= Ввод ================= */
@@ -1722,7 +1847,7 @@ function cellFromEvent(e) {
 canvas.addEventListener('pointerdown', e => {
   unlock();
   e.preventDefault();
-  if (state !== 'play') return;
+  if (state !== 'play' || busy || pausePending || !$('#modal').classList.contains('hidden')) return;
   const { r, c } = cellFromEvent(e);
   if (!inB(r, c)) return;
   if (activeTool) toolHover = { r, c };
@@ -1757,7 +1882,7 @@ canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
 function onTap(r, c) {
-  if (busy) return;
+  if (busy || pausePending || !$('#modal').classList.contains('hidden')) return;
   clearHint();
   if (activeTool) { useTool(r, c); return; }
   if (!swappable(r, c)) { selected = null; return; }
@@ -1767,7 +1892,10 @@ function onTap(r, c) {
     if (sr === r && sc === c) { selected = null; return; }
     if (Math.abs(sr - r) + Math.abs(sc - c) === 1) { selected = null; trySwap(sr, sc, r, c); return; }
   }
-  if (t.special) { selected = null; tapSpecial(r, c); return; }
+  if (t.special) {
+    if (lesson && level.n === 5 && lesson.cells.includes(r*COLS+c)) { selected = {r,c}; return; }
+    selected = null; tapSpecial(r, c); return;
+  }
   selected = { r, c };
   sfx.click();
 }
@@ -1777,17 +1905,89 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 
 /* ================= Экраны ================= */
 function openModal(html) {
+  pausePending = false;
+  drag = toolHover = null;
+  $('#game').inert = $('#menu').inert = true;
+  $('#modal').scrollTop = 0;
   $('#modalCard').className = 'card';
   $('#modalCard').innerHTML = html;
   $('#modal').classList.remove('hidden');
 }
-function closeModal() { $('#modal').classList.add('hidden'); }
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  $('#game').inert = $('#menu').inert = false;
+}
 
 // Оттенок фона меняется с каждым миром
 function applyTheme(w) {
-  const [h, s, b] = worldTheme(w);
+  const [base, s, b] = worldTheme(w);
+  const section = Math.floor(((state === 'play' && level.n ? level.n : save.level) - 1) % WORLD_SIZE / 10);
+  const h = base + [0, -14, 14, 30, -22, 42, -38, 22, -9, 52][section];
   document.documentElement.style.setProperty('--bg-filter', h || s !== 1 || b !== 1 ? `hue-rotate(${h}deg) saturate(${s}) brightness(${b})` : 'none');
 }
+
+function eventTip(lv) {
+  return `<div class="tip"><img src="${imgSrc(lv.mode.icon)}" alt=""><div><b>${lv.mode.name}</b>${lv.mode.rule}</div></div>`;
+}
+
+function showWeekly(restarting = false) {
+  unlock();
+  const week = weekId(), lv = eventLevel(0, week);
+  const completed = save.lastWeek >= week;
+  openModal(`<div class="ribbon long">Испытание недели</div>
+    <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
+    ${eventTip(lv)}
+    <div class="intro-goals">${goalsHTML(lv.goals)}</div>
+    <p>${lv.moves} ${plural(lv.moves,'ход','хода','ходов')} · Без инструментов</p>
+    <p class="muted">Серия побед не меняется. Новое испытание каждый понедельник.</p>
+    <div class="reward"><img src="${imgSrc('coin')}" alt="">${completed ? 'Награда получена ✔' : '+' + WEEKLY_COINS}</div>
+    <button class="bigbtn" id="weekGo">${completed ? 'Тренировка' : restarting ? 'Начать заново' : 'Играть!'}</button>`);
+  $('#xBtn').onclick = restarting ? showPause : closeModal;
+  $('#weekGo').onclick = () => {
+    if (week !== weekId()) return showWeekly(restarting);
+    closeModal(); beginLevel(lv);
+  };
+}
+$('#weeklyBtn').onclick = () => showWeekly();
+
+function finishWeekly() {
+  const reward = awardWeek(save, level.week);
+  if (reward) persist();
+  clearSession(); confetti(130); sfx.fanfare();
+  openModal(`<div class="ribbon long">Испытание пройдено!</div>
+    <img class="hero-ico" src="${imgSrc('trophy')}" alt="">
+    <p>${level.mode.name} · ${score} очков</p>
+    ${reward ? `<div class="reward"><img src="${imgSrc('coin')}" alt="">+${reward}</div>` : '<p>Тренировка завершена</p>'}
+    <button class="bigbtn" id="mapBtn">На карту</button>`);
+  $('#mapBtn').onclick = showMenu;
+}
+
+function renderCastle() {
+  $('#castleArt').innerHTML = castleArt(save.castle, 'scene');
+  const next = PROJECTS[save.castle];
+  $('#castleCount').textContent = next ? '★ ' + fmt(availableStars(save)) : '✔';
+  $('#castleBtn').classList.toggle('ready', !!next && availableStars(save) >= next[1]);
+}
+
+function showCastle() {
+  unlock();
+  const next = PROJECTS[save.castle], balance = availableStars(save);
+  openModal(`<div class="ribbon">Мой замок</div>
+    <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
+    <div class="castle-view">${castleArt(save.castle,'view')}<span>${save.castle} / ${PROJECTS.length}</span></div>
+    <h3>${next ? next[0] : 'Замок восстановлен!'}</h3>
+    <p>Доступно ★ ${fmt(balance)} · Всего ★ ${fmt(save.starsTotal)}</p>
+    ${next ? `<div class="pbar"><i style="width:${Math.min(100,balance/next[1]*100)}%"></i><span>${Math.min(balance,next[1])} / ${next[1]}</span></div>
+      <button class="bigbtn gold" id="buildBtn" ${balance < next[1] ? 'disabled' : ''}>Построить за ★ ${next[1]}</button>
+      <p class="muted">Проходите уровни и улучшайте результаты, чтобы получать звёзды.</p>` : '<button class="bigbtn" id="doneBtn">На карту</button>'}`);
+  $('#xBtn').onclick = closeModal;
+  if (!next) { $('#doneBtn').onclick = closeModal; return; }
+  $('#buildBtn').onclick = () => {
+    if (!buildNext(save)) return;
+    persist(); renderCastle(); showCastle(); sfx.fanfare(); confetti(55);
+  };
+}
+$('#castleBtn').onclick = showCastle;
 
 function showMenu() {
   state = 'menu';
@@ -1797,13 +1997,18 @@ function showMenu() {
   $('#menu').classList.remove('hidden');
   $('#mCoins').textContent = fmt(save.coins);
   $('#mStars').textContent = fmt(save.starsTotal);
+  renderCastle();
+  $('#weeklyBtn').classList.toggle('completed', save.lastWeek >= weekId());
   const w = worldOf(save.level);
   applyTheme(w);
   const inWorld = (save.level - 1) % WORLD_SIZE;
   $('#worldName').textContent = `Мир ${w + 1} · ${worldName(w)}`;
   $('#worldFill').style.width = Math.max(3, inWorld / WORLD_SIZE * 100) + '%';
   const left = WORLD_SIZE - inWorld;
-  $('#worldLeft').textContent = save.pendingBonus ? 'Праздник!' : `до праздника: ${left} ур.`;
+  $('#worldLeft').textContent = save.pendingBonus ? 'Праздник!' : `До праздника ${left} ур.`;
+  const next = Object.entries(INTRO).map(([k,n]) => [TIPS[k][0],n])
+    .concat(EVENTS.map((e,i) => [e.name, EVENT_START+i*EVENT_STEP])).find(([,n]) => n >= save.level);
+  if (!save.pendingBonus && next) $('#worldLeft').textContent += ' · ' + next[0] + ' на ' + next[1] + '-м';
   $('#worldCups').textContent = w;
   const pb = $('#playBtn');
   pb.classList.toggle('gold', !!save.pendingBonus);
@@ -1815,6 +2020,10 @@ function showMenu() {
   setTimeout(checkDaily, 700);
 }
 
+const trailObserver = new ResizeObserver(entries => {
+  for (const {target} of entries) if (target.clientWidth) drawTrail(target);
+});
+
 function renderMap() {
   const map = $('#map');
   const cur = save.level;
@@ -1823,19 +2032,33 @@ function renderMap() {
   for (let n = to; n >= from; n--) {
     const cls = n < cur ? 'done' : n === cur ? 'current' : 'locked';
     const st = save.stars[n] || 0;
-    const x = Math.round(Math.sin(n * 0.8) * 90);
+    const x = Math.round(Math.sin(n * 0.8) * 84);
+    const intro = Object.keys(INTRO).find(k => INTRO[k] === n);
+    const mode = eventAt(n);
+    const marker = mode ? imgSrc(mode.icon) : n % 10 === 0 ? icons.paint : intro && icons[intro];
+    const label = mode ? mode.name : n % 10 === 0 ? 'Сундук' : intro && TIPS[intro][0];
     const kind = n % WORLD_SIZE === 0 ? 'royal' : (n % 10 === 0 && n >= 20 ? 'hard' : '');
     const len = String(n).length;
-    html += `<button class="node ${cls} ${kind} ${len >= 5 ? 'd5' : len === 4 ? 'd4' : ''}" data-n="${n}" style="--x:${x}px"><span>${n}</span>${n < cur ? `<div class="nstars">${[0, 1, 2].map(i => `<img src="${imgSrc('star')}" class="${i < st ? '' : 'off'}" alt="">`).join('')}</div>` : ''}</button>`;
+    html += `<button class="node ${cls} ${kind} ${len >= 5 ? 'd5' : len === 4 ? 'd4' : ''}" data-n="${n}" data-x="${x}" style="--x:${x}px"><span>${n}</span>${marker && n >= cur ? `<span class="marker ${x > 0 ? 'before' : ''}"><img src="${marker}" alt="">${label}</span>` : ''}${n < cur ? `<div class="nstars">${[0, 1, 2].map(i => `<img src="${imgSrc('star')}" class="${i < st ? '' : 'off'}" alt="">`).join('')}</div>` : ''}</button>`;
   }
   html += '</div>';
   map.innerHTML = html;
+  const path = map.querySelector('.path');
+  trailObserver.disconnect();
+  trailObserver.observe(path);
+  drawTrail(path);
   map.querySelectorAll('.node').forEach(b => {
     const n = +b.dataset.n;
     b.onclick = () => {
       unlock();
       if (save.pendingBonus) { showBonusIntro(save.pendingBonus); return; }
-      if (n <= cur) openIntro(n); else { sfx.invalid(); showToast('Сначала пройдите уровень ' + cur); }
+      if (n <= cur) openIntro(n); else {
+        sfx.invalid();
+        const type = Object.keys(INTRO).find(k => INTRO[k] === n);
+        if (eventAt(n)) return showToast(eventAt(n).rule, 3600);
+        showToast(n % 10 === 0 ? `За уровень ${n} — сундук с ${CHEST_COINS} монетами` :
+          type ? TIPS[type].join(' · ') : 'Сначала пройдите уровень ' + cur, type ? 3800 : 2100);
+      }
     };
   });
   const center = () => {
@@ -1858,25 +2081,27 @@ const TIPS = {
 };
 
 let introToken = 0;
-async function openIntro(n) {
+async function openIntro(n, restarting = false) {
   unlock();
   sfx.click();
   const token = ++introToken;
-  if (!hasCalibration(n)) {
+  if (!eventAt(n) && !hasCalibration(n)) {
     openModal(`<div class="ribbon">Уровень ${n}</div><p class="loading">Готовим уровень…</p>`);
     await Promise.race([ensureCalibrated(n), new Promise(r => setTimeout(r, 8000))]);
     if (token !== introToken) return;
   }
   prefetchLevels();
-  const lv = generateLevel(n);
+  const lv = campaignLevel(n);
   const chosen = { rocket: false, bomb: false, light: false };
-  const goalChips = lv.goals.map(g => `<div class="goal"><img src="${goalIcon(g)}" alt=""><span>${g.count}</span></div>`).join('');
+  const enabledPre = Object.keys(PRE_LEVELS).filter(k => save.level >= PRE_LEVELS[k]);
+  const newTool = Object.keys(TOOL_LEVELS).find(k => TOOL_LEVELS[k] === n && n === save.level && !save.seen['tool' + n]);
+  const goalChips = goalsHTML(lv.goals);
   const tag = lv.royal ? `<p class="tag royal"><img src="${imgSrc('crown')}" alt=""> Королевский · впереди праздник!</p>`
     : lv.hard ? `<p class="tag hard"><img src="${imgSrc('fire')}" alt=""> Сложный уровень · награда ×2</p>` : '';
-  const free = n === save.level ? streakGift() : [];
+  const free = n === save.level && !(restarting && turns) ? streakGift() : [];
   const streakTag = free.length ? `<p class="tag streak"><img src="${imgSrc('fire')}" alt=""> Серия: ${save.streak} · подарок: ${free.map(k => `<img src="${icons[k]}" alt="">`).join('')}</p>` : '';
   const tips = lv.goals.filter(g => TIPS[g.type] && !save.seen[g.type]).map(g =>
-    `<div class="tip"><img src="${goalIcon(g)}" alt=""><div><b>Новое: ${TIPS[g.type][0]}</b>${TIPS[g.type][1]}</div></div>`).join('');
+    `<div class="tip"><img src="${goalIcon(g)}" alt="${goalName(g)}"><div><b>Новое: ${TIPS[g.type][0]}</b>${TIPS[g.type][1]}</div></div>`).join('');
   openModal(`
     <div class="ribbon">Уровень ${n}</div>
     <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
@@ -1885,40 +2110,66 @@ async function openIntro(n) {
     <div class="intro-goals">${goalChips}</div>
     <p class="muted">Ходов: <b>${lv.moves}</b></p>
     ${streakTag}
-    ${tips}
-    <h3>Стартовые бонусы</h3>
+    ${lv.mode ? eventTip(lv) : tips}
+    ${restarting && atRisk() ? '<p class="warning">Новая попытка прервёт серию побед.</p>' : ''}
+    ${newTool ? `<div class="tip"><img src="${icons.tool[newTool]}" alt=""><div><b>Открыт инструмент «${TOOL_NAMES[newTool]}»</b>${TOOL_DESC[newTool]}. Ход не тратится.</div></div>` : ''}
+    ${enabledPre.length ? '<h3>Стартовые бонусы</h3>' : ''}
     <div class="pre">
-      ${['rocket', 'bomb', 'light'].map(k => `<button class="prebtn ${save.pre[k] > 0 ? '' : 'empty'}" data-k="${k}"><img src="${icons[k]}" alt=""><span class="cnt">${save.pre[k] > 0 ? save.pre[k] : '+'}</span></button>`).join('')}
+      ${enabledPre.map(k => `<button class="prebtn ${save.pre[k] > 0 ? '' : 'empty'}" data-k="${k}" aria-label="${PRE_NAMES[k]}, в запасе ${save.pre[k]}" aria-pressed="false"><img src="${icons[k]}" alt=""><span class="cnt">${save.pre[k] > 0 ? save.pre[k] : '+'}</span></button>`).join('')}
     </div>
-    <button class="bigbtn" id="goBtn">Играть!</button>
+    <div id="buyPre" class="hidden"></div>
+    <button class="bigbtn" id="goBtn">${restarting ? 'Начать заново' : 'Играть!'}</button>
     <button class="linkbtn" id="closeBtn">Назад</button>`);
+  const offer = $('#buyPre'), go = $('#goBtn');
+  const cancelOffer = () => {
+    offer.replaceChildren();
+    offer.classList.add('hidden');
+    go.classList.remove('hidden');
+  };
   document.querySelectorAll('.prebtn').forEach(b => {
-    b.onclick = () => {
-      const k = b.dataset.k;
-      if (save.pre[k] <= 0 && !chosen[k]) {
-        if (save.coins >= PRE_PRICE[k]) {
-          save.coins -= PRE_PRICE[k]; save.pre[k]++; persist(); sfx.coin();
-          b.classList.remove('empty'); b.querySelector('.cnt').textContent = save.pre[k];
-          $('#mCoins').textContent = fmt(save.coins);
-          showToast(`Куплено за ${PRE_PRICE[k]} монет`);
-        } else { sfx.invalid(); showToast(`Нужно ${PRE_PRICE[k]} монет`); return; }
-      }
+    const k = b.dataset.k;
+    const select = () => {
       chosen[k] = !chosen[k];
       b.classList.toggle('on', chosen[k]);
+      b.setAttribute('aria-pressed', chosen[k]);
       sfx.click();
     };
+    b.onclick = () => {
+      cancelOffer();
+      if (save.pre[k] > 0) return select();
+      const price = PRE_PRICE[k];
+      go.classList.add('hidden');
+      offer.classList.remove('hidden');
+      offer.innerHTML = `<p>${PRE_NAMES[k]} · 1 шт. за ${price} монет</p>
+        <small>Баланс · ${fmt(save.coins)}</small>
+        <button class="bigbtn gold" id="confirmPre" ${save.coins < price ? 'disabled' : ''}>Купить за ${price}</button>
+        <button class="linkbtn" id="cancelPre">Отмена</button>`;
+      $('#cancelPre').onclick = cancelOffer;
+      $('#confirmPre').onclick = () => {
+        if (!buyStarter(save, k)) return;
+        persist(); sfx.coin();
+        b.classList.remove('empty');
+        b.querySelector('.cnt').textContent = 1;
+        b.setAttribute('aria-label', PRE_NAMES[k] + ', в запасе 1');
+        $('#mCoins').textContent = fmt(save.coins);
+        cancelOffer(); select();
+      };
+    };
   });
-  $('#goBtn').onclick = () => {
+  go.onclick = () => {
+    if (restarting && turns) breakStreak();
+    if (newTool) save.seen['tool' + n] = 1;
     for (const k in chosen) if (chosen[k]) save.pre[k]--;
     for (const g of lv.goals) if (TIPS[g.type]) save.seen[g.type] = 1;
     persist();
     closeModal();
     beginLevel(lv, { ...chosen, free });
   };
-  $('#closeBtn').onclick = $('#xBtn').onclick = () => { closeModal(); if (state !== 'play') showMenu(); else if (busy && (goalsDone() || moves <= 0)) { clearSession(); showMenu(); } };
+  $('#closeBtn').onclick = $('#xBtn').onclick = () => { if (restarting) return showPause(); closeModal(); if (state !== 'play') showMenu(); else if (busy && (goalsDone() || moves <= 0)) { clearSession(); showMenu(); } };
 }
 
-const startLevel = (n, chosen = {}) => beginLevel(generateLevel(n), chosen);
+const campaignLevel = n => eventAt(n) ? eventLevel(n) : generateLevel(n);
+const startLevel = (n, chosen = {}) => beginLevel(campaignLevel(n), chosen);
 
 // Запускает уровень. snap — сохранённое состояние незаконченного уровня (тогда поле восстанавливается как было)
 async function beginLevel(lv, chosen = {}, snap = null) {
@@ -1940,14 +2191,29 @@ async function beginLevel(lv, chosen = {}, snap = null) {
     grid.push(row);
   }
   computeExits();
-  slimeQuiet = 0;
+  turns = snap?.turns ?? Math.max(0, level.moves - moves);
+  slimeQuiet = snap?.slimeQuiet || 0;
+  pausePending = false;
   if (!snap) fillBoard();
   dying.length = 0; particles.length = 0; fx.length = 0; propReserved.clear();
   selected = null; hintMove = null; activeTool = null; setTool(null);
+  const teach = snap ? snap.lesson : !level.bonus && save.level === level.n && !save.seen['lesson' + level.n];
+  showLesson(teach ? LESSONS[level.n] : null);
+  if (lesson && !snap) {
+    save.seen['lesson' + level.n] = 1;
+    if (lesson.pieces) grid.forEach((row, r) => row.forEach((cl,c) => {
+      cl.tile.color = Number(lesson.pieces[r * COLS + c]);
+    }));
+    else {
+      grid[4][3].tile.special = 'rocketH';
+      grid[4][4].tile.special = 'bomb';
+    }
+    persist();
+  }
   state = 'play';
   busy = true;
   document.body.classList.add('in-game');
-  applyTheme(worldOf(level.bonus ? level.n + 1 : level.n));
+  applyTheme(worldOf(level.bonus ? level.n + 1 : level.n || save.level));
   $('#menu').classList.add('hidden');
   $('#game').classList.remove('hidden');
   $('#hScore').textContent = String(score);
@@ -1966,6 +2232,22 @@ async function beginLevel(lv, chosen = {}, snap = null) {
     return;
   }
 
+  // Сначала размещаем выбранные бонусы и сохраняем поле. При закрытии
+  // приложения во время появления фишек оплаченный бонус останется на месте.
+  const initial = [];
+  for (const k of [...['rocket', 'bomb', 'light'].filter(k => chosen[k]), ...(chosen.free || [])]) {
+    const cand = [];
+    grid.forEach((row,r) => row.forEach(({tile:t, chain},c) => {
+      if (t && !t.special && !t.key && !chain && !lesson?.cells.includes(r*COLS+c)) cand.push(t);
+    }));
+    if (!cand.length) break;
+    const t = pickR(cand);
+    t.special = k === 'rocket' ? (Math.random() < .5 ? 'rocketH' : 'rocketV') : k;
+    if (k === 'light') t.color = -1;
+    initial.push(t);
+  }
+  saveSession();
+
   // эффектное появление
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const t = grid[r][c].tile;
@@ -1973,23 +2255,16 @@ async function beginLevel(lv, chosen = {}, snap = null) {
     t.y = r - ROWS - 1; t.scale = 1;
     tween(t, { y: r }, 0.45 + r * 0.03 + Math.random() * 0.1, ease.outQuad);
   }
-  showBanner(level.bonus ? 'Собирай монеты!' : level.royal ? 'Королевский уровень!' : level.hard ? 'Сложный уровень!' : 'Уровень ' + level.n, !!(level.bonus || level.royal));
+  showBanner(level.mode ? level.mode.name : level.bonus ? 'Собирай монеты!' : level.royal ? 'Королевский уровень!' : level.hard ? 'Сложный уровень!' : 'Уровень ' + level.n, !!(level.bonus || level.royal));
   await wait(0.9);
 
-  const placeSpecial = sp => {
-    const cand = [];
-    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const cl = grid[r][c], t = cl.tile; if (t && !t.special && !t.key && !cl.chain) cand.push(t); }
-    if (!cand.length) return;
-    const t = pickR(cand);
-    t.special = sp;
-    if (sp === 'light') t.color = -1;
-    t.scale = 0.2; t.flash = 1;
-    tween(t, { scale: 1 }, 0.35, ease.outBack); tween(t, { flash: 0 }, 0.5);
-    burst(t.x + 0.5, t.y + 0.5, '#fff', 12, 5, 'star');
+  for (const t of initial) {
+    t.scale = .2; t.flash = 1;
+    tween(t, { scale: 1 }, .35, ease.outBack); tween(t, { flash: 0 }, .5);
+    burst(t.x + .5, t.y + .5, '#fff', 12, 5, 'star');
     sfx.create();
-  };
-  const start = [...['rocket', 'bomb', 'light'].filter(k => chosen[k]), ...(chosen.free || [])];
-  for (const k of start) { placeSpecial(k === 'rocket' ? (Math.random() < 0.5 ? 'rocketH' : 'rocketV') : k); await wait(0.25); }
+    await wait(.25);
+  }
   if (!findMove()) await shuffleBoard(true);
   busy = false;
   idleTime = 0;
@@ -2003,8 +2278,8 @@ function saveSession() {
   try {
     const cells = grid.map(row => row.map(cl => [cl.p ? 1 : 0, cl.ice, cl.crate, cl.chain, cl.tile ? [cl.tile.color, cl.tile.special, cl.tile.key ? 1 : 0] : null, cl.k || 0]));
     localStorage.setItem(SESSION_KEY, JSON.stringify({
-      gen: GEN_VERSION, n: level.n, bonus: !!level.bonus, colors: level.colors, lm: level.moves,
-      moves, score, goals: goals.map(g => ({ type: g.type, color: g.color, count: g.count, left: g.left })), cells,
+      gen: GEN_VERSION, n: level.n, event: !!level.mode, week: level.week, bonus: !!level.bonus, colors: level.colors, lm: level.moves,
+      moves, score, turns, slimeQuiet, lesson: !!lesson, goals: goals.map(g => ({ type: g.type, color: g.color, count: g.count, left: g.left })), cells,
     }));
   } catch (e) { /* quota */ }
 }
@@ -2020,7 +2295,7 @@ function resumeSession(s) {
   let lv;
   if (s.bonus) lv = buildBonus(s.n);
   else {
-    lv = generateLevel(s.n);
+    lv = s.event ? eventLevel(s.n, s.week ?? null) : generateLevel(s.n);
     lv.colors = s.colors || lv.colors;
     const m = s.lm || lv.moves;
     lv.moves = m; lv.t1 = m * 55; lv.t2 = m * 125; lv.t3 = m * 200;
@@ -2038,11 +2313,15 @@ function showHelp() {
     <button class="xbtn" id="xBtn" aria-label="Закрыть">✕</button>
     <p class="muted">Меняйте соседние фишки местами, чтобы собрать 3 и больше в ряд.</p>
     <div class="help">
+      ${row(imgSrc('party'), 'Бонусы', 'Нажмите на бонус для активации. Чтобы соединить два бонуса, сдвиньте один на другой.')}
       ${row(icons.rocket, '4 в ряд — Ракета', 'Очищает ряд или столбец.')}
       ${row(imgSrc('heli'), 'Квадрат 2×2 — Вертолёт', 'Сам летит к цели уровня.')}
       ${row(icons.bomb, 'Буква Г или Т — Бомба', 'Взрывает всё вокруг.')}
       ${row(icons.light, '5 в ряд — Молния', 'Убирает все фишки одного цвета.')}
-      ${row(imgSrc('party'), 'Комбо', 'Поменяйте два бонуса местами — эффект будет намного сильнее!')}
+      ${row(imgSrc('castle'), 'Замок', 'Восстанавливайте замок за звёзды. Общий результат сохранится.')}
+      ${row(icons.paint, 'Сундуки', 'Каждый десятый уровень приносит ещё 100 монет за первую победу.')}
+      ${row(imgSrc('trophy'), 'Испытание недели', 'Особые правила без инструментов и риска для серии. Одна награда в неделю.')}
+      ${EVENTS.map(mode => eventTip({mode})).join('')}
       ${row(icons.tool.hammer, 'Молот', 'Разбивает одну клетку. Ход не тратится.')}
       ${row(icons.tool.row, 'Стрела', 'Пролетает весь ряд. Ход не тратится.')}
       ${row(icons.tool.col, 'Комета', 'Пробивает весь столбец. Ход не тратится.')}
@@ -2073,7 +2352,7 @@ function ensureQuest() {
 }
 const questIcon = q => (q.type === 'collect' ? icons.gem[q.color] : q.type === 'special' ? icons.rocket : imgSrc('star'));
 function questAdd(type, n = 1, color = -1) {
-  if (save.level < 3) return;
+  if (save.level < 3 || level?.week != null) return;
   const q = ensureQuest();
   if (q.done || q.type !== type || (type === 'collect' && color !== q.color)) return;
   q.have = Math.min(q.need, q.have + n);
@@ -2178,6 +2457,9 @@ function showTransfer() {
     };
   };
 }
+$('#worldCard').onkeydown = e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#worldCard').click(); }
+};
 $('#worldCard').onclick = () => { if (state === 'menu' && $('#modal').classList.contains('hidden')) showProfile(); };
 
 /* ---------- Ежедневный подарок ---------- */
@@ -2214,6 +2496,7 @@ function showPause() {
   openModal(`
     <div class="ribbon">Пауза</div>
     <div class="intro-goals">${goalsHTML(goals)}</div>
+    ${level.mode ? eventTip(level) : ''}
     <div class="menu-list">
       <button class="bigbtn" id="resumeBtn">Продолжить</button>
       ${level.bonus ? '' : '<button class="bigbtn alt" id="restartBtn">Заново</button>'}
@@ -2222,11 +2505,19 @@ function showPause() {
     <button class="linkbtn" id="helpBtn2">Как играть</button>
     <button class="linkbtn" id="mapBtn">Выйти на карту</button>`);
   $('#resumeBtn').onclick = closeModal;
-  const gaveUp = () => { if (moves < level.moves) breakStreak(); };
-  if (!level.bonus) $('#restartBtn').onclick = () => { gaveUp(); closeModal(); openIntro(level.n); };
+  if (!level.bonus) $('#restartBtn').onclick = () => level.week != null ? showWeekly(true) : openIntro(level.n, true);
   $('#sndBtn').onclick = () => { toggleSound(); $('#sndBtn').textContent = save.sound ? 'Звук: включён' : 'Звук: выключен'; };
   $('#helpBtn2').onclick = showHelp;
-  $('#mapBtn').onclick = () => { gaveUp(); closeModal(); clearSession(); showMenu(); };
+  $('#mapBtn').onclick = () => {
+    const leave = () => { if (turns) breakStreak(); clearSession(); showMenu(); };
+    if (!turns || level.bonus) return leave();
+    openModal(`<div class="ribbon long">Выйти на карту?</div>
+      <p>Текущая партия закончится.${atRisk() ? ' Серия побед прервётся.' : ''}</p>
+      <button class="bigbtn" id="keepBtn">Продолжить игру</button>
+      <button class="linkbtn" id="leaveBtn">Выйти</button>`);
+    $('#keepBtn').onclick = closeModal;
+    $('#leaveBtn').onclick = leave;
+  };
 }
 
 function toggleSound() {
@@ -2242,7 +2533,12 @@ function updateSoundBtn() {
   b.querySelector('img').src = imgSrc(save.sound ? 'speaker' : 'mute');
 }
 
-$('#pauseBtn').onclick = () => { if (state === 'play' && $('#modal').classList.contains('hidden')) showPause(); };
+$('#pauseBtn').onclick = () => {
+  if (state !== 'play' || !$('#modal').classList.contains('hidden')) return;
+  if (!busy) return showPause();
+  pausePending = true;
+  showToast('Пауза после хода');
+};
 $('#soundBtn').onclick = toggleSound;
 $('#helpBtn').onclick = () => { unlock(); showHelp(); };
 $('#playBtn').onclick = () => { unlock(); if (save.pendingBonus) showBonusIntro(save.pendingBonus); else openIntro(save.level); };
@@ -2257,6 +2553,10 @@ function frame(now) {
   updateTweens(dt);
   updateConfetti(dt);
   if (state === 'play') {
+    if (pausePending && !busy) {
+      $('#toast').classList.remove('show');
+      showPause();
+    }
     updateFx(dt);
     updateHint(dt);
     render();
@@ -2294,5 +2594,7 @@ window.__game = { get grid() { return grid; }, get goals() { return goals; }, ge
 
 /* ================= PWA ================= */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW', err)));
+  const register = () => navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW', err));
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
 }
