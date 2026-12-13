@@ -146,13 +146,15 @@ function updateTweens(dt) {
 const canvas = $('#board');
 const ctx = canvas.getContext('2d');
 let TS = 44, DPR = 1, sprites = [];
+let redraw = true;   // поле нужно перерисовать вне очереди
 
 function resize() {
   const wrap = $('#boardWrap');
   // размеры вёрстки, а не getBoundingClientRect: экран может быть в середине анимации появления (масштаб)
   const rect = { width: wrap.clientWidth, height: wrap.clientHeight };
   if (!rect.width || !rect.height) return;
-  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  DPR = Math.min(window.devicePixelRatio || 1, 2);   // выше 2 разницы не видно, а пикселей на кадр вдвое больше
+  redraw = true;
   const pad = 4;
   TS = Math.max(20, Math.floor(Math.min((rect.width - pad * 2) / COLS, (rect.height - pad * 2) / ROWS)));
   const w = TS * COLS, h = TS * ROWS;
@@ -537,7 +539,7 @@ function render() {
     if (!t) continue;
     let hx = 0, hy = 0;
     if (t === hintA || t === hintB) {
-      const d = Math.sin(time * 14) * 0.08 * (Math.sin(time * 2.5) > 0 ? 1 : 0);
+      const d = hintActive() ? Math.sin(time * 14) * 0.08 : 0;
       const o = t === hintA ? 1 : -1;
       hx = (hintMove.c2 - hintMove.c1) * d * o; hy = (hintMove.r2 - hintMove.r1) * d * o;
     }
@@ -1846,6 +1848,7 @@ function cellFromEvent(e) {
 }
 canvas.addEventListener('pointerdown', e => {
   unlock();
+  redraw = true;
   e.preventDefault();
   if (state !== 'play' || busy || pausePending || !$('#modal').classList.contains('hidden')) return;
   const { r, c } = cellFromEvent(e);
@@ -1855,6 +1858,7 @@ canvas.addEventListener('pointerdown', e => {
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
 });
 canvas.addEventListener('pointermove', e => {
+  if (drag) redraw = true;
   if (activeTool && drag && drag.id === e.pointerId) { toolHover = cellFromEvent(e); return; }   // инструмент: ведём подсветку за пальцем
   if (!drag || drag.moved || drag.id !== e.pointerId) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -1867,6 +1871,7 @@ canvas.addEventListener('pointermove', e => {
   trySwap(drag.r, drag.c, drag.r + dr, drag.c + dc);
 });
 const endDrag = e => {
+  redraw = true;
   if (!drag || drag.id !== e.pointerId) return;
   if (activeTool) {
     const h = toolHover || drag;
@@ -2546,6 +2551,25 @@ $('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') 
 
 /* ================= Главный цикл ================= */
 let last = performance.now(), stuck = 0;
+// Пауза между кадрами поля, мс. Пока на поле ничего не движется, оно не перерисовывается:
+// телефон не греется, пока игрок думает над ходом.
+let lastDraw = 0, lastGap = 0;
+const hintActive = () => time % 3.6 < 1.3;   // подсказка покачивается короткими сериями, между ними поле неподвижно
+function boardAnimated() {
+  if (goalOf('key')?.left > 0) return true;
+  for (const row of grid) for (const cl of row) {
+    if (cl.tile && (cl.tile.special || cl.tile.key)) return true;
+    if (cl.crate && cl.k === KIND_SLIME) return true;
+  }
+  return false;
+}
+function drawGap() {
+  if (tweens.length || timers.length || particles.length || fx.length || dying.length || shake > 0 || flash > 0 || drag) return 10;   // движение: каждый кадр, но не чаще 60 в секунду
+  if (!$('#modal').classList.contains('hidden')) return 1000;
+  if (busy) return 10;
+  if (selected || activeTool || lesson || (hintMove && hintActive())) return 33;
+  return boardAnimated() ? 50 : 1000;   // бонусы, ключи и слизь слегка «дышат»; остальное неподвижно
+}
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -2559,7 +2583,11 @@ function frame(now) {
     }
     updateFx(dt);
     updateHint(dt);
-    render();
+    const gap = drawGap();
+    if (redraw || gap !== lastGap || now - lastDraw >= gap - 1) {
+      render();
+      redraw = false; lastDraw = now; lastGap = gap;
+    }
     if (hudDirty) { updateHUD(); hudDirty = false; }
     tickScore();
     // страховка: если ход «завис» (нет ни анимаций, ни таймеров, ни окна), возвращаем управление
@@ -2574,12 +2602,12 @@ function frame(now) {
 // Сохраняемся, когда приложение сворачивают
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { persist(); if (state === 'play' && !busy) saveSession(); }
-  else { last = performance.now(); unlock(); }
+  else { last = performance.now(); redraw = true; unlock(); }
 });
 window.addEventListener('pagehide', persist);
 
 await loadImages([...PIECES, 'rocket', 'bomb', 'heli', 'bolt', 'package', 'coin', 'star', 'key', 'chains', 'lock']);
-initSky(document.getElementById('sky'));
+initSky(document.getElementById('sky'), () => $('#modal').classList.contains('hidden'));
 buildIcons();
 showMenu();
 document.body.classList.add('ready');

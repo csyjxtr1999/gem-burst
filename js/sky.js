@@ -32,7 +32,7 @@ function makeCloud(w) {
   return cv;
 }
 
-export function initSky(canvas) {
+export function initSky(canvas, active = () => true) {
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0, dpr = 1;
   let clouds = [];
@@ -40,7 +40,7 @@ export function initSky(canvas) {
   function resize() {
     const r = canvas.getBoundingClientRect();
     if (!r.width) return;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const nw = Math.round(r.width * dpr), nh = Math.round(r.height * dpr);
     if (nw === W && nh === H) return;
     W = canvas.width = nw; H = canvas.height = nh;
@@ -61,25 +61,26 @@ export function initSky(canvas) {
     clouds.sort((a, b) => a.size - b.size);
   }
 
-  let last = performance.now(), acc = 0;
-  function frame(now) {
-    const dt = Math.min(0.1, (now - last) / 1000);
-    last = now; acc += dt;
-    if (acc >= 1 / 30 && !document.hidden) { // 30 кадров/с достаточно для облаков
-      resize();
-      ctx.clearRect(0, 0, W, H);
-      for (const cl of clouds) {
-        cl.x += cl.speed * acc;
-        if (cl.x > 1.05) { cl.x = -cl.size - rnd(0.02, 0.3); cl.y = rnd(0.13, 0.37); }
-        ctx.globalAlpha = cl.alpha;
-        const ch = cl.img.height;
-        ctx.drawImage(cl.img, Math.round(cl.x * W), Math.round(cl.y * H - ch * 0.86));
-      }
-      ctx.globalAlpha = 1;
-      acc = 0;
+  // Облака ползут медленно (до ~6 px/с), поэтому 10 кадров в секунду выглядят так же, как 30.
+  // Таймер вместо requestAnimationFrame: браузер не готовит кадр, когда рисовать нечего.
+  let last = performance.now();
+  function tick() {
+    const now = performance.now();
+    const dt = Math.min(0.5, (now - last) / 1000);
+    last = now;
+    if (document.hidden || !active()) return;
+    resize();
+    ctx.clearRect(0, 0, W, H);
+    for (const cl of clouds) {
+      cl.x += cl.speed * dt;
+      if (cl.x > 1.05) { cl.x = -cl.size - rnd(0.02, 0.3); cl.y = rnd(0.13, 0.37); }
+      ctx.globalAlpha = cl.alpha;
+      const ch = cl.img.height;
+      ctx.drawImage(cl.img, Math.round(cl.x * W), Math.round(cl.y * H - ch * 0.86));
     }
-    requestAnimationFrame(frame);
+    ctx.globalAlpha = 1;
   }
   window.addEventListener('resize', resize);
-  requestAnimationFrame(frame);
+  tick();
+  setInterval(tick, 100);
 }

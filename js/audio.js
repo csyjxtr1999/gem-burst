@@ -15,7 +15,17 @@ export function unlock() {
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   }
+  wake();
+}
+
+// Работающий AudioContext держит звуковой тракт телефона включённым, даже когда ничего не играет.
+// Через несколько секунд тишины усыпляем его; будит любое касание (unlock) или новый звук.
+let sleepTimer = 0;
+function wake() {
+  if (!ctx) return;
   if (ctx.state === 'suspended') ctx.resume();
+  clearTimeout(sleepTimer);
+  sleepTimer = setTimeout(() => { if (ctx.state === 'running') ctx.suspend(); }, 4000);
 }
 
 export function setEnabled(v) { enabled = v; }
@@ -29,6 +39,7 @@ function throttle(key, ms) {
 
 function tone(freq, dur, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
   if (!ctx || !enabled) return;
+  wake();
   const t = ctx.currentTime + delay;
   const o = ctx.createOscillator(), g = ctx.createGain();
   o.type = type;
@@ -43,6 +54,7 @@ function tone(freq, dur, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
 
 function noise(dur, vol = 0.3, f1 = 1000, f2 = null, type = 'lowpass', delay = 0) {
   if (!ctx || !enabled) return;
+  wake();
   const t = ctx.currentTime + delay;
   const s = ctx.createBufferSource(); s.buffer = noiseBuf; s.loop = true;
   const f = ctx.createBiquadFilter(); f.type = type;
