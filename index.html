@@ -44,6 +44,7 @@
       <img class="bg-back" src="assets/bg/back.webp" alt="">
       <canvas id="sky"></canvas>
       <img class="bg-front" src="assets/bg/front.webp" alt="">
+      <div id="castleArt"></div>
     </div>
     <div class="shade"></div>
   </div>
@@ -74,6 +75,10 @@
         <div class="world-cups" id="worldCupsBox"><img src="assets/emoji/trophy.png" alt=""><b id="worldCups">0</b></div>
       </div>
       <div id="map" class="map"></div>
+      <div class="kingdom-actions">
+        <button id="castleBtn"><img src="assets/emoji/castle.png" alt="">Замок <small id="castleCount"></small></button>
+        <button id="weeklyBtn"><img src="assets/emoji/trophy.png" alt="">Испытание</button>
+      </div>
       <div class="menu-bottom">
         <button id="playBtn" class="bigbtn">Играть · <span id="playLvl">1</span></button>
       </div>
@@ -94,10 +99,12 @@
         <div class="hud-moves"><b id="hMoves">20</b><small id="hMovesLabel">ходов</small></div>
       </header>
       <div id="goals" class="goals"></div>
+      <div class="lesson hidden" id="lesson" role="status"></div>
       <div id="boardWrap">
         <canvas id="board"></canvas>
         <div id="banner"></div>
       </div>
+      <button id="skipBtn" class="bigbtn gold hidden">Пропустить »</button>
       <footer class="tools" id="tools">
         <button class="tool" data-tool="hammer"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt=""><span class="cnt"></span><small>Молот</small></button>
         <button class="tool" data-tool="row"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt=""><span class="cnt"></span><small>Стрела</small></button>

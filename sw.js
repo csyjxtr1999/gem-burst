@@ -1,6 +1,6 @@
 // Service worker: офлайн-кеш оболочки игры.
 // При изменении файлов увеличьте версию, чтобы клиенты получили обновление.
-const VERSION = 'gemburst-v15';
+const VERSION = 'gemburst-v18';
 const ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,15 @@ const ASSETS = [
   './js/audio.js',
   './js/gfx.js',
   './js/sim.js',
+  './js/hints.js',
+  './js/rewards.js',
+  './js/events.js',
+  './assets/emoji/sparkles.png',
+  './assets/emoji/gear.png',
+  './assets/emoji/comet.png',
+  './assets/emoji/shuffle.png',
+  './js/lessons.js',
+  './js/kingdom.js',
   './js/calib-worker.js',
   './js/moves-table.js',
   './js/sky.js',
