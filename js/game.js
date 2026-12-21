@@ -1,10 +1,12 @@
+import './scenery.js';
+import { places, landscape, buyHome, readHome, art } from './places.js';
 import { PRE_PRICE, CHEST_COINS, WEEKLY_COINS, buyStarter, awardWeek, awardLevel, abandonLevel } from './rewards.js';
 import { EVENTS, EVENT_START, EVENT_STEP, eventAt, weekId, eventLevel, advanceEvent, rise, paintEvent } from './events.js';
 import { LESSONS, TOOL_LEVELS, PRE_LEVELS } from './lessons.js';
 import { PROJECTS, availableStars, buildNext, castleArt, drawTrail } from './kingdom.js';
 import { Sim } from './sim.js';
 import { bestHint } from './hints.js';
-import { COLS, ROWS, INTRO, generateLevel, setCalibration, hasCalibration, buildBonus, worldOf, worldName, worldTheme, WORLD_SIZE, GEN_VERSION, KIND_SLIME, KIND_PAINT } from './levels.js';
+import { COLS, ROWS, INTRO, generateLevel, setCalibration, hasCalibration, buildBonus, worldOf, worldName, WORLD_SIZE, GEN_VERSION, KIND_SLIME, KIND_PAINT } from './levels.js';
 import { sfx, unlock, setEnabled, vibrate } from './audio.js';
 import { initSky } from './sky.js';
 import { COLORS, RAINBOW, PIECES, IMG, imgSrc, loadImages, makeGemSprite, drawSpecial, drawCrate, drawIce, drawChain, drawKey, drawArrow, drawSlime, drawPaint, toolIcon, canvasIcon, roundRectPath } from './gfx.js';
@@ -48,6 +50,7 @@ function loadSave() {
   out.coins = Math.max(0, Math.floor(+out.coins) || 0);
   if (out.starsTotal == null) out.starsTotal = Object.values(out.stars).reduce((a, b) => a + (+b || 0), 0);
   out.castle = Math.min(PROJECTS.length, Math.max(0, Math.floor(+out.castle) || 0));
+  out.home = readHome(s.home);
   return out;
 }
 let restoring = false;           // идёт восстановление по коду — текущее сохранение нельзя записывать поверх
@@ -1185,7 +1188,8 @@ async function resolve(swapIds = null) {
         for (const id of cr.cells) {
           if (id === cr.pos) continue;
           const t = tileById(id);
-          if (t && !t.special) ps.push(tween(t, { x: pc, y: pr }, 0.13, ease.inQuad));
+          // фишка в цепи переживает совпадение и остаётся в своей клетке, поэтому к бонусу не летит
+          if (t && !t.special && !grid[Math.floor(id / COLS)][id % COLS].chain) ps.push(tween(t, { x: pc, y: pr }, 0.13, ease.inQuad));
         }
       }
       await Promise.all(ps);
@@ -1923,13 +1927,58 @@ function closeModal() {
   $('#game').inert = $('#menu').inert = false;
 }
 
-// Оттенок фона меняется с каждым миром
 function applyTheme(w) {
-  const [base, s, b] = worldTheme(w);
-  const section = Math.floor(((state === 'play' && level.n ? level.n : save.level) - 1) % WORLD_SIZE / 10);
-  const h = base + [0, -14, 14, 30, -22, 42, -38, 22, -9, 52][section];
-  document.documentElement.style.setProperty('--bg-filter', h || s !== 1 || b !== 1 ? `hue-rotate(${h}deg) saturate(${s}) brightness(${b})` : 'none');
+  const id = state === 'menu' ? save.home.active : 'auto';
+  const castle = id === 'castle' || (id === 'auto' && !w);
+  $('.bgstack').classList.toggle('hidden', !castle);
+  $('#scenery').innerHTML = castle ? '' : landscape(save.home,id,w);
 }
+
+function showPlaces(index = places.findIndex(p => p.id === save.home.active), fresh = '') {
+  const home = save.home, p = places[index], w = worldOf(save.level);
+  const bought = !p.cost || home.owned.includes(p.id);
+  const current = home.active === p.id, balance = availableStars(save);
+  const castle = p.id === 'castle' || (p.id === 'auto' && !w);
+  const preview = castle ? `<div class="landscape castle-preview">${castleArt(save.castle,'preview')}</div>` :
+    landscape(home,p.id,w,fresh);
+  const cards = p.items.map(([id,label,cost]) => {
+    const own = home.owned.includes(id);
+    return `<button data-item="${id}" ${!own && (!bought || balance<cost) ? 'disabled' : ''}>
+      <img src="${art(id)}" alt="">${label}<b>${own ? home.hidden.includes(id) ? 'Показать' : 'Убрать' : 'Купить ★ '+cost}</b></button>`;
+  }).join('');
+  openModal(`${preview}<div class="place-head">
+    <button id="leavePlace" aria-label="Закрыть">✕</button><span>Свободно ★ ${fmt(balance)}</span>
+    <div><button id="prevPlace" aria-label="Назад">‹</button><strong>${p.name}</strong><button id="nextPlace" aria-label="Вперёд">›</button></div>
+    <small>${index+1} / ${places.length} · ${p.id==='auto' ? worldName(w) : !bought ? 'Предметы продаются отдельно' : 'Главный экран'}</small>
+  </div><div class="place-foot">
+    ${cards ? '<div class="place-items">'+cards+'</div>' : '<div>'+(p.id==='auto' ? 'Новый пейзаж каждые 100 уровней' : 'Здесь видны все улучшения замка')+'</div>'}
+    <button id="choosePlace" ${!bought && balance<p.cost ? 'disabled' : ''}>${current ? 'На карту ✔' : bought ? 'На главный экран' : balance<p.cost ? 'Цена ★ '+p.cost+' · Не хватает '+(p.cost-balance) : 'Купить и выбрать ★ '+p.cost}</button>
+  </div>`);
+  $('#modalCard').className = 'gallery';
+  $('#leavePlace').onclick = closeModal;
+  $('#prevPlace').onclick = () => showPlaces((index+places.length-1)%places.length);
+  $('#nextPlace').onclick = () => showPlaces((index+1)%places.length);
+  function update(key) {
+    persist(); renderCastle(); applyTheme(w);
+    showPlaces(index,key);
+    if (key) sfx.fanfare();
+  }
+  $('#choosePlace').onclick = () => {
+    if (current) return closeModal();
+    if (bought) home.active = p.id;
+    else if (!buyHome(home,p.id,availableStars(save))) return;
+    update(bought ? '' : p.id);
+  };
+  for (const btn of document.querySelectorAll('[data-item]')) btn.onclick = () => {
+    const id = btn.dataset.item;
+    if (home.owned.includes(id)) {
+      if (home.hidden.includes(id)) home.hidden = home.hidden.filter(key => key !== id);
+      else home.hidden.push(id);
+    } else if (!buyHome(home,id,availableStars(save))) return;
+    update(home.hidden.includes(id) ? '' : id);
+  };
+}
+$('#placesBtn').onclick = () => showPlaces();
 
 function eventTip(lv) {
   return `<div class="tip"><img src="${imgSrc(lv.mode.icon)}" alt=""><div><b>${lv.mode.name}</b>${lv.mode.rule}</div></div>`;
@@ -2607,7 +2656,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', persist);
 
 await loadImages([...PIECES, 'rocket', 'bomb', 'heli', 'bolt', 'package', 'coin', 'star', 'key', 'chains', 'lock']);
-initSky(document.getElementById('sky'), () => $('#modal').classList.contains('hidden'));
+initSky(document.getElementById('sky'), () => !$('.bgstack').classList.contains('hidden') && $('#modal').classList.contains('hidden'));
 buildIcons();
 showMenu();
 document.body.classList.add('ready');
